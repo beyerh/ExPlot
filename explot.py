@@ -1,6 +1,6 @@
 # ExPlot - Data visualization tool for Excel files
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 # =====================================================================
 
 import tkinter as tk
@@ -45,6 +45,7 @@ from explot_stats import (
     calculate_statistics, export_statistics, TTEST_OPTIONS, ALTERNATIVE_OPTIONS, ANOVA_OPTIONS,
     POSTHOC_OPTIONS, GROUPED_OPTIONS, GROUPED_SEPARATE_HOLM, GROUPED_SEPARATE_RAW, NO_SUBJECT,
 )
+import explot_fitting as fitting
 from explot_ui import (
     UI_SCALE_OPTIONS, DATA_FILE_EXTENSIONS, PROJECT_FILE_EXTENSIONS, config_dir,
     apply_ui_scaling, enable_file_drop, drop_events_reach_app,
@@ -498,6 +499,56 @@ class ExPlotApp:
         ttk.Button(button_row, text="Cancel", command=win.destroy, width=12).pack(side='right', padx=(4, 0))
         ttk.Button(button_row, text="Save", command=_save_and_close, width=12).pack(side='right')
 
+    def _spread_x(self, x, y, marker_size, linewidth=1.0, spread=1.0):
+        """Beeswarm-style x positions: points that would overlap a point at the same x are moved
+        sideways in steps of half a marker.  ``spread`` is the maximum offset in marker diameters;
+        it never exceeds 45% of the distance to the neighbouring x (the swarm compresses to fit)."""
+        if spread <= 0:
+            return pd.to_numeric(x, errors='coerce').to_numpy(dtype=float)
+        x = pd.to_numeric(x, errors='coerce').to_numpy(dtype=float)
+        y = pd.to_numeric(y, errors='coerce').to_numpy(dtype=float)
+        xlog, ylog = self.xlogscale_var.get(), self.logscale_var.get()
+        with np.errstate(all='ignore'):
+            tx = np.where(x > 0, np.log10(x), np.nan) if xlog else x.copy()
+            ty = np.where(y > 0, np.log10(y), np.nan) if ylog else y.copy()
+        valid = np.isfinite(tx) & np.isfinite(ty)
+        if valid.sum() < 2:
+            return x
+        try:
+            width_pt = float(self.plot_width_var.get()) * 72
+            height_pt = float(self.plot_height_var.get()) * 72
+        except (tk.TclError, ValueError):
+            width_pt = height_pt = 108.0
+        diam_pt = float(marker_size) + float(linewidth)
+        dx = diam_pt / width_pt * ((np.ptp(tx[valid]) or 1.0) * 1.1)
+        dy = diam_pt / height_pt * ((np.ptp(ty[valid]) or abs(ty[valid][0]) or 1.0) * 1.1)
+        ux = np.unique(tx[valid])
+        new_tx = tx.copy()
+        for pos, u in enumerate(ux):
+            idx = np.where(valid & (tx == u))[0]
+            if len(idx) < 2:
+                continue
+            gaps = [u - ux[pos - 1]] if pos > 0 else []
+            gaps += [ux[pos + 1] - u] if pos < len(ux) - 1 else []
+            cap = min(0.45 * min(gaps), spread * dx) if gaps else spread * dx
+            placed, offsets = [], {}
+            for i in idx[np.argsort(ty[idx])]:
+                k = 0
+                while True:
+                    off = (k + 1) // 2 * (1 if k % 2 else -1) * dx / 2
+                    if all(((off - po) / dx) ** 2 + ((ty[i] - py) / dy) ** 2 >= 1 for po, py in placed):
+                        break
+                    k += 1
+                placed.append((off, ty[i]))
+                offsets[i] = off
+            widest = max(abs(o) for o in offsets.values())
+            scale = cap / widest if widest > cap else 1.0
+            for i, off in offsets.items():
+                new_tx[i] = u + off * scale
+        out = x.copy()
+        out[valid] = 10 ** new_tx[valid] if xlog else new_tx[valid]
+        return out
+
     def _plot_xy_base(self, ax, df_plot, x_col, value_col, hue_col, value_cols, errorbar_black, linewidth, allow_legend=True, palette_override=None, marker_override=None, group_col=None):
         marker_size = self.xy_marker_size_var.get()
         marker_symbol = self.xy_marker_symbol_var.get()
@@ -740,6 +791,16 @@ class ExPlotApp:
                             color='black' if line_black else c,
                             linewidth=linewidth, alpha=0.7, linestyle=line_style)
         else:
+            # Points are drawn at x_draw (spread sideways if requested); bands, lines and fits use the true x
+            try:
+                spread = max(0.0, float(self.xy_spread_var.get()))
+            except (tk.TclError, ValueError):
+                spread = 0.0
+            if spread > 0:
+                x_draw = pd.Series(self._spread_x(df_plot[x_col], df_plot[value_col], marker_size, linewidth, spread),
+                                   index=df_plot.index)
+            else:
+                x_draw = df_plot[x_col]
             if hue_col:
                 group_names = list(df_plot[hue_col].dropna().unique())
                 if palette_override is not None:
@@ -756,7 +817,7 @@ class ExPlotApp:
                     ms = markers[gi]
                     edge = c
                     face = c if filled else 'none'
-                    ax.scatter(group[x_col], group[value_col], marker=ms, s=marker_size**2, color=c,
+                    ax.scatter(x_draw.loc[group.index], group[value_col], marker=ms, s=marker_size**2, color=c,
                                label=str(name) if allow_legend else '_nolegend_', edgecolors=edge, facecolors=face,
                                linewidth=linewidth)
                     if draw_band:
@@ -782,7 +843,7 @@ class ExPlotApp:
                 c = palette[0]
                 edge = c
                 face = c if filled else 'none'
-                ax.scatter(df_plot[x_col], df_plot[value_col], marker=marker_symbol, s=marker_size**2, color=c,
+                ax.scatter(x_draw, df_plot[value_col], marker=marker_symbol, s=marker_size**2, color=c,
                            edgecolors=edge, facecolors=face, linewidth=linewidth)
                 if draw_band:
                     x_sorted = sorted(df_plot[x_col].unique(), key=str)
@@ -800,239 +861,130 @@ class ExPlotApp:
                     ax.plot(x_sorted_numeric, means_numeric, color='black' if line_black else c,
                             linewidth=linewidth, alpha=0.7, linestyle=line_style)
 
+    def _fit_param_state(self):
+        """Current parameter entries (float) and fixed flags, in model order."""
+        values, fixed = [], []
+        model_info = self.fitting_models.get(self.fitting_model_var.get(), {})
+        defaults = dict(model_info.get("parameters", []))
+        fixed_vars = getattr(self, 'param_fixed_vars', [])
+        for i, (name, var) in enumerate(self.param_entries):
+            try:
+                values.append(float(var.get()))
+            except (tk.TclError, ValueError):
+                values.append(float(defaults.get(name, 1.0)))
+            fixed.append(bool(fixed_vars[i].get()) if i < len(fixed_vars) else False)
+        return values, fixed
+
+    def _format_fit_result(self, title, res, model_info):
+        lines = [f"{title}\n"] if title else []
+        lo, hi = res.param_ci(0.95)
+        for i, name in enumerate(res.param_names):
+            if res.fixed[i]:
+                lines.append(f"  {name} = {res.popt[i]:.6g}  (fixed)\n")
+            elif res.cov_ok:
+                lines.append(f"  {name} = {res.popt[i]:.6g} ± {res.perr[i]:.4g}   95% CI [{lo[i]:.4g}, {hi[i]:.4g}]\n")
+            else:
+                lines.append(f"  {name} = {res.popt[i]:.6g}  (SE not determined)\n")
+        lines.append(f"  R² = {res.r_squared:.4f}   Sy.x = {res.sy_x:.4g}   DF = {res.dof}\n")
+        for note in res.notes:
+            lines.append(f"  ⚠ {note}\n")
+        for line in model_info.get("formula", "").split('\n'):
+            if line.strip().startswith('y ='):
+                eq = line.strip()
+                for i, name in enumerate(res.param_names):
+                    eq = re.sub(rf'\b{re.escape(name)}\b', f"{res.popt[i]:.4g}", eq)
+                lines.append(f"  {eq}\n")
+        lines.append("\n")
+        return "".join(lines)
+
     def _plot_xy_fitting(self, ax, df_plot, x_col, value_col, hue_col, palette, linewidth, update_results=True, allow_legend=True):
         if not (hasattr(self, 'use_fitting_var') and self.use_fitting_var.get()):
             return
 
+        model_name = self.fitting_model_var.get()
+        model_info = self.fitting_models.get(model_name, {})
+        param_names = [p[0] for p in model_info.get("parameters", [])]
+        band_kind = self.fitting_ci_var.get()
+        level_text = self.fitting_level_var.get()
+        level = fitting.parse_level(level_text)
+        band_short = "CI" if band_kind == fitting.BAND_CONFIDENCE else "PI"
+        output = []
         try:
-            model_name = self.fitting_model_var.get()
             model_func = self.generate_model_function(model_name)
-            model_info = self.fitting_models.get(model_name, {})
-            parameters = model_info.get("parameters", [])
-            param_names = [p[0] for p in parameters]
-            p0 = [var.get() for _, var in self.param_entries]
+            if model_func is None or not param_names:
+                raise ValueError("The model formula could not be parsed.")
+            entries, fixed = self._fit_param_state()
 
-            ci_option = self.fitting_ci_var.get()
-            if ci_option == "68% (1σ)":
-                sigma = 1.0
-            elif ci_option == "95% (2σ)":
-                sigma = 2.0
-            else:
-                sigma = 1.0
-
-            if update_results:
-                self.result_text.delete(1.0, tk.END)
-                self.result_text.insert(tk.END, f"=== {model_name} Fitting Results ===\n\n")
-
-            if hue_col and hue_col in df_plot.columns and len(df_plot[hue_col].unique()) > 1:
+            grouped = bool(hue_col and hue_col in df_plot.columns and len(df_plot[hue_col].unique()) > 1)
+            if grouped:
                 group_names = df_plot[hue_col].unique()
                 if palette is not None and len(palette) == len(group_names):
                     palette_full = palette
                 else:
                     palette_full = resolve_palette(self.custom_palettes, self.palette_var.get(), len(group_names))
-                color_map = {name: palette_full[i] for i, name in enumerate(group_names)}
-
-                any_fit = False
-                for group_name in group_names:
-                    group_df = df_plot[df_plot[hue_col] == group_name]
-                    x_fit = pd.to_numeric(group_df[x_col], errors='coerce')
-                    y_fit = pd.to_numeric(group_df[value_col], errors='coerce')
-                    mask = ~(np.isnan(x_fit) | np.isnan(y_fit))
-                    x_fit = x_fit[mask].values
-                    y_fit = y_fit[mask].values
-                    if len(x_fit) < len(p0) + 1:
-                        continue
-                    if len(x_fit) == 0 or model_func is None or len(p0) == 0:
-                        continue
-
-                    try:
-                        x_smooth = np.linspace(min(x_fit), max(x_fit), 1000)
-                        c = color_map.get(group_name, palette_full[0])
-                        with warnings.catch_warnings():
-                            warnings.simplefilter("ignore")
-                            popt, pcov = curve_fit(model_func, x_fit, y_fit, p0=p0)
-                            perr = np.sqrt(np.diag(pcov))
-
-                        with np.errstate(divide='ignore', invalid='ignore', over='ignore', under='ignore'):
-                            y_fit_curve = model_func(x_smooth, *popt)
-                        finite_mask = np.isfinite(x_smooth) & np.isfinite(y_fit_curve)
-                        x_smooth_plot = x_smooth[finite_mask]
-                        y_fit_curve_plot = y_fit_curve[finite_mask]
-                        if self.fitting_use_black_lines_var.get():
-                            fit_color = 'black'
-                        elif self.fitting_use_group_colors_var.get():
-                            fit_color = c
-                        else:
-                            fit_color = 'red'
-
-                        ax.plot(x_smooth_plot, y_fit_curve_plot, color=fit_color, linewidth=linewidth * 1.5,
-                                linestyle='solid', label=f'Fit: {group_name}' if allow_legend else '_nolegend_')
-
-                        if ci_option != "None":
-                            y_lower = []
-                            y_upper = []
-                            x_ci = []
-                            for x_val in x_smooth_plot:
-                                with np.errstate(divide='ignore', invalid='ignore', over='ignore', under='ignore'):
-                                    y_val = model_func(x_val, *popt)
-                                if not np.isfinite(y_val):
-                                    continue
-                                y_err = 0
-                                for i, param in enumerate(popt):
-                                    delta = param * 0.001 if param != 0 else 0.001
-                                    params_plus = popt.copy()
-                                    params_plus[i] += delta
-                                    with np.errstate(divide='ignore', invalid='ignore', over='ignore', under='ignore'):
-                                        y_plus = model_func(x_val, *params_plus)
-                                    if not np.isfinite(y_plus):
-                                        continue
-                                    partial_deriv = (y_plus - y_val) / delta
-                                    y_err += (partial_deriv * perr[i]) ** 2
-                                y_err = np.sqrt(y_err) * sigma
-                                if not np.isfinite(y_err):
-                                    continue
-                                x_ci.append(x_val)
-                                y_lower.append(y_val - y_err)
-                                y_upper.append(y_val + y_err)
-
-                            if self.fitting_use_black_bands_var.get():
-                                band_color = 'black'
-                            else:
-                                band_color = fit_color
-                            if len(x_ci) > 1:
-                                ax.fill_between(x_ci, y_lower, y_upper, alpha=0.2, color=band_color,
-                                            label=f'{group_name} {ci_option} CI' if allow_legend else '_nolegend_')
-
-                        y_pred = model_func(x_fit, *popt)
-                        ss_res = np.sum((y_fit - y_pred) ** 2)
-                        ss_tot = np.sum((y_fit - np.mean(y_fit)) ** 2)
-                        r_squared = 1 - (ss_res / ss_tot)
-
-                        if update_results:
-                            self.result_text.insert(tk.END, f"Group: {group_name}\n")
-                            for i, param_name in enumerate(param_names):
-                                if i < len(popt):
-                                    self.result_text.insert(tk.END, f"  {param_name} = {popt[i]:.6f} ± {perr[i]:.6f}\n")
-                            self.result_text.insert(tk.END, f"  R² = {r_squared:.6f}\n\n")
-                            equation = model_info.get("formula", "")
-                            for line in equation.split('\n'):
-                                if line.strip().startswith('y ='):
-                                    eq = line.strip()
-                                    for i, param_name in enumerate(param_names):
-                                        if i < len(popt):
-                                            eq = eq.replace(param_name, f"{popt[i]:.4f}")
-                                    self.result_text.insert(tk.END, f"  {eq}\n")
-                            self.result_text.insert(tk.END, "\n")
-
-                        any_fit = True
-                    except Exception as e:
-                        if update_results:
-                            self.result_text.insert(tk.END, f"Group: {group_name} - Fitting failed: {str(e)}\n\n")
-
-                if update_results and not any_fit:
-                    self.result_text.insert(tk.END, "No groups could be successfully fitted.\n")
-                    self.result_text.insert(tk.END, "Check that your data has enough points per group and try different initial parameters.")
-
-                if allow_legend:
-                    handles, labels = ax.get_legend_handles_labels()
-                    if handles and len(handles) > 0:
-                        self.place_legend(ax, handles, labels)
-
+                datasets = [(name, df_plot[df_plot[hue_col] == name], palette_full[i])
+                            for i, name in enumerate(group_names)]
             else:
-                x_fit = pd.to_numeric(df_plot[x_col], errors='coerce')
-                y_fit = pd.to_numeric(df_plot[value_col], errors='coerce')
-                mask = ~(np.isnan(x_fit) | np.isnan(y_fit))
-                x_fit = x_fit[mask].values
-                y_fit = y_fit[mask].values
-                if len(x_fit) == 0 or model_func is None or len(p0) == 0:
-                    return
+                datasets = [(None, df_plot, palette[0] if palette else 'black')]
 
-                x_smooth = np.linspace(min(x_fit), max(x_fit), 1000)
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    popt, pcov = curve_fit(model_func, x_fit, y_fit, p0=p0)
-                    perr = np.sqrt(np.diag(pcov))
+            all_x, all_y, any_fit = [], [], False
+            for group_name, sub, group_color in datasets:
+                x = pd.to_numeric(sub[x_col], errors='coerce').to_numpy(dtype=float)
+                y = pd.to_numeric(sub[value_col], errors='coerce').to_numpy(dtype=float)
+                mask = np.isfinite(x) & np.isfinite(y)
+                x, y = x[mask], y[mask]
+                title = f"Group: {group_name}" if grouped else None
+                if len(x) == 0:
+                    continue
+                all_x.append(x)
+                all_y.append(y)
+                try:
+                    starts = fitting.start_candidates(model_name, param_names, x, y, entries, fixed, model_func)
+                    res = fitting.fit_model(model_func, x, y, starts, fixed, param_names)
+                except Exception as e:
+                    output.append(f"{title or 'Fit'} – fitting failed: {e}\n\n")
+                    continue
+                any_fit = True
 
-                with np.errstate(divide='ignore', invalid='ignore', over='ignore', under='ignore'):
-                    y_fit_curve = model_func(x_smooth, *popt)
-                finite_mask = np.isfinite(x_smooth) & np.isfinite(y_fit_curve)
-                x_smooth_plot = x_smooth[finite_mask]
-                y_fit_curve_plot = y_fit_curve[finite_mask]
                 if self.fitting_use_black_lines_var.get():
                     fit_color = 'black'
                 elif self.fitting_use_group_colors_var.get():
-                    fit_color = palette[0] if palette else 'black'
+                    fit_color = group_color
                 else:
                     fit_color = 'red'
+                x_smooth = np.linspace(x.min(), x.max(), 1000)
+                with np.errstate(all='ignore'):
+                    y_smooth = np.broadcast_to(np.asarray(model_func(x_smooth, *res.popt), dtype=float), x_smooth.shape)
+                ok = np.isfinite(y_smooth)
+                ax.plot(x_smooth[ok], y_smooth[ok], color=fit_color, linewidth=linewidth * 1.5, linestyle='solid',
+                        label=(f'Fit: {group_name}' if grouped else f'Fit: {model_name}') if allow_legend else '_nolegend_')
 
-                ax.plot(x_smooth_plot, y_fit_curve_plot, color=fit_color, linewidth=linewidth * 1.5,
-                        linestyle='solid', label=f'Fit: {model_name}' if allow_legend else '_nolegend_')
+                band = fitting.curve_band(model_func, x_smooth, res, band_kind, level)
+                if band is not None:
+                    band_label = (f'{group_name} {level_text} {band_short}' if grouped
+                                  else f'{level_text} {band_kind.lower()}')
+                    ax.fill_between(*band, alpha=0.2,
+                                    color='black' if self.fitting_use_black_bands_var.get() else fit_color,
+                                    label=band_label if allow_legend else '_nolegend_')
+                output.append(self._format_fit_result(title, res, model_info))
 
-                if ci_option != "None":
-                    y_lower = []
-                    y_upper = []
-                    x_ci = []
-                    for x_val in x_smooth_plot:
-                        with np.errstate(divide='ignore', invalid='ignore', over='ignore', under='ignore'):
-                            y_val = model_func(x_val, *popt)
-                        if not np.isfinite(y_val):
-                            continue
-                        y_err = 0
-                        for i, param in enumerate(popt):
-                            delta = param * 0.001 if param != 0 else 0.001
-                            params_plus = popt.copy()
-                            params_plus[i] += delta
-                            with np.errstate(divide='ignore', invalid='ignore', over='ignore', under='ignore'):
-                                y_plus = model_func(x_val, *params_plus)
-                            if not np.isfinite(y_plus):
-                                continue
-                            partial_deriv = (y_plus - y_val) / delta
-                            y_err += (partial_deriv * perr[i]) ** 2
-                        y_err = np.sqrt(y_err) * sigma
-                        if not np.isfinite(y_err):
-                            continue
-                        x_ci.append(x_val)
-                        y_lower.append(y_val - y_err)
-                        y_upper.append(y_val + y_err)
-
-                    if self.fitting_use_black_bands_var.get():
-                        band_color = 'black'
-                    else:
-                        band_color = fit_color
-                    if len(x_ci) > 1:
-                        ax.fill_between(x_ci, y_lower, y_upper, alpha=0.2, color=band_color,
-                                    label=f'{ci_option} Confidence' if allow_legend else '_nolegend_')
-
-                if update_results:
-                    for i, param_name in enumerate(param_names):
-                        if i < len(popt):
-                            self.result_text.insert(tk.END, f"{param_name} = {popt[i]:.6f} ± {perr[i]:.6f}\n")
-                    y_pred = model_func(x_fit, *popt)
-                    ss_res = np.sum((y_fit - y_pred) ** 2)
-                    ss_tot = np.sum((y_fit - np.mean(y_fit)) ** 2)
-                    r_squared = 1 - (ss_res / ss_tot)
-                    self.result_text.insert(tk.END, f"\nR² = {r_squared:.6f}\n")
-                    self.result_text.insert(tk.END, f"\nFitted equation:\n")
-                    equation = model_info.get("formula", "")
-                    for line in equation.split('\n'):
-                        if line.strip().startswith('y ='):
-                            eq = line.strip()
-                            for i, param_name in enumerate(param_names):
-                                if i < len(popt):
-                                    eq = eq.replace(param_name, f"{popt[i]:.4f}")
-                            self.result_text.insert(tk.END, f"{eq}\n")
-
-                if allow_legend:
-                    handles, labels = ax.get_legend_handles_labels()
-                    if handles and len(handles) > 0:
-                        self.place_legend(ax, handles, labels)
-
+            self._last_fit_xy = (np.concatenate(all_x), np.concatenate(all_y)) if all_x else None
+            if not any_fit:
+                output.append("No data set could be fitted.\nCheck that your data has enough points per group "
+                              "and try 'Estimate from data' or fixing a parameter.")
         except Exception as e:
-            if update_results:
-                self.result_text.delete(1.0, tk.END)
-                self.result_text.insert(tk.END, f"Error in model fitting: {str(e)}\n")
-                self.result_text.insert(tk.END, "Make sure you've selected numeric data columns for XY plotting.")
-        
+            output = [f"Error in model fitting: {e}\n",
+                      "Make sure you've selected numeric data columns for XY plotting."]
+
+        if update_results:
+            self.result_text.delete(1.0, tk.END)
+            self.result_text.insert(tk.END, f"=== {model_name} Fitting Results ===\n\n" + "".join(output))
+
+        if allow_legend:
+            handles, labels = ax.get_legend_handles_labels()
+            if handles:
+                self.place_legend(ax, handles, labels)
+
     def calculate_statistics(self, df_plot, x_col, value_col, hue_col=None, value_label=None):
         """Run all statistics for the current plot (single source of truth).
 
@@ -1221,6 +1173,7 @@ class ExPlotApp:
         self.xy_show_mean_var = tk.BooleanVar(value=True)
         self.xy_show_mean_errorbars_var = tk.BooleanVar(value=True)
         self.xy_draw_band_var = tk.BooleanVar(value=False)
+        self.xy_spread_var = tk.DoubleVar(value=0.0)  # max sideways spread in marker diameters, 0 = off
         self.xy_tolerance_band_var = tk.BooleanVar(value=False)
         self.xy_tolerance_value_var = tk.DoubleVar(value=10.0)  # percentage, e.g. 10.0 = ±10%
         self.xy_tolerance_mode_var = tk.StringVar(value='mean')  # 'mean' or 'fixed'
@@ -1286,7 +1239,10 @@ class ExPlotApp:
         # --- XY Fitting variables ---
         self.use_fitting_var = tk.BooleanVar(value=False)
         self.fitting_model_var = tk.StringVar(value="Linear Regression")
-        self.fitting_ci_var = tk.StringVar(value="None")
+        self.fitting_ci_var = tk.StringVar(value=fitting.BAND_NONE)
+        self.fitting_level_var = tk.StringVar(value=fitting.DEFAULT_LEVEL)
+        self.param_fixed_vars = []
+        self._last_fit_xy = None
         self.fitting_use_black_lines_var = tk.BooleanVar(value=False)
         self.fitting_use_black_bands_var = tk.BooleanVar(value=False)
         self.fitting_use_group_colors_var = tk.BooleanVar(value=True)
@@ -4453,6 +4409,20 @@ class ExPlotApp:
         self.xy_show_mean_errorbars_check.grid(row=4, column=0, columnspan=2, sticky="w", padx=10, pady=1)
         ttk.Checkbutton(self.xy_options_frame, text="Bands", variable=self.xy_draw_band_var).grid(row=4, column=2, columnspan=2, sticky="w", padx=(4,1), pady=1)
 
+        # Row 5: spread overlapping individual points sideways (only without Mean)
+        self.xy_spread_label = ttk.Label(self.xy_options_frame, text="Spread:")
+        self.xy_spread_label.grid(row=5, column=0, sticky="w", padx=1, pady=1)
+        self.xy_spread_entry = ttk.Entry(self.xy_options_frame, textvariable=self.xy_spread_var, width=5)
+        self.xy_spread_entry.grid(row=5, column=1, sticky="w", padx=1, pady=1)
+        self.xy_spread_hint = ttk.Label(self.xy_options_frame, text="marker widths, 0 = off", foreground="gray")
+        self.xy_spread_hint.grid(row=5, column=2, columnspan=2, sticky="w", padx=(4, 1), pady=1)
+        def _spread_state(*_):
+            state = 'disabled' if self.xy_show_mean_var.get() else 'normal'
+            for w in (self.xy_spread_entry, self.xy_spread_label, self.xy_spread_hint):
+                w.config(state=state)
+        self.xy_show_mean_var.trace_add('write', _spread_state)
+        _spread_state()
+
         # --- Histogram options frame ---
         self.hist_options_frame = ttk.Frame(self.options_container)
         ttk.Label(self.hist_options_frame, text="Bins:").grid(row=0, column=0, sticky="w", padx=1, pady=1)
@@ -4612,6 +4582,10 @@ class ExPlotApp:
         else:
             self.xy_show_mean_errorbars_var.set(False)
             self.xy_show_mean_errorbars_check.config(state='disabled')
+        if hasattr(self, 'xy_spread_entry'):
+            state = 'disabled' if self.xy_show_mean_var.get() else 'normal'
+            for w in (self.xy_spread_entry, self.xy_spread_label, self.xy_spread_hint):
+                w.config(state=state)
 
     def setup_appearance_tab(self):
         frame = self.appearance_tab
@@ -5140,16 +5114,27 @@ class ExPlotApp:
         self.model_dropdown.grid(row=0, column=1, sticky="ew", padx=2, pady=2)
         self.model_dropdown.bind('<<ComboboxSelected>>', self.update_model_parameters)
         
-        # Confidence interval options
-        tk.Label(model_grp, text="Confidence Interval:").grid(row=1, column=0, sticky="w", pady=2)
-        self.ci_dropdown = ttk.Combobox(model_grp, textvariable=self.fitting_ci_var, 
-                                        values=["None", "68% (1σ)", "95% (2σ)"], width=25, state="readonly")
-        self.ci_dropdown.grid(row=1, column=1, sticky="ew", padx=2, pady=2)
+        # Band options (Prism: confidence or prediction band at a chosen level)
+        tk.Label(model_grp, text="Band:").grid(row=1, column=0, sticky="w", pady=2)
+        band_frame = tk.Frame(model_grp)
+        band_frame.grid(row=1, column=1, sticky="ew", padx=2, pady=2)
+        self.ci_dropdown = ttk.Combobox(band_frame, textvariable=self.fitting_ci_var,
+                                        values=fitting.BAND_OPTIONS, width=17, state="readonly")
+        self.ci_dropdown.pack(side=tk.LEFT, fill='x', expand=True)
+        self.level_dropdown = ttk.Combobox(band_frame, textvariable=self.fitting_level_var,
+                                           values=fitting.LEVEL_OPTIONS, width=5, state="readonly")
+        self.level_dropdown.pack(side=tk.LEFT, padx=(4, 0))
+        band_hint = ttk.Label(model_grp, foreground="gray")
+        band_hint.grid(row=2, column=1, sticky="w", padx=2)
+        def update_band_hint(*_):
+            band_hint.configure(text=fitting.BAND_HINTS.get(self.fitting_ci_var.get(), ""))
+        self.fitting_ci_var.trace_add('write', update_band_hint)
+        update_band_hint()
         
         # Color options for fit lines and bands
-        tk.Label(model_grp, text="Appearance:").grid(row=2, column=0, sticky="w", pady=2)
+        tk.Label(model_grp, text="Appearance:").grid(row=3, column=0, sticky="w", pady=2)
         fit_color_frame = tk.Frame(model_grp)
-        fit_color_frame.grid(row=2, column=1, sticky="ew", padx=2, pady=2)
+        fit_color_frame.grid(row=3, column=1, sticky="ew", padx=2, pady=2)
         
         # Option to use black lines
         self.fit_black_lines_cb = ttk.Checkbutton(fit_color_frame, text="Black Lines", 
@@ -5168,7 +5153,7 @@ class ExPlotApp:
         
         # Button to manage models
         manage_models_btn = ttk.Button(model_grp, text="Manage Models", command=self.manage_fitting_models)
-        manage_models_btn.grid(row=3, column=0, columnspan=2, sticky="ew", padx=2, pady=6)
+        manage_models_btn.grid(row=4, column=0, columnspan=2, sticky="ew", padx=2, pady=6)
         
         # Parameters group
         self.params_grp = ttk.LabelFrame(frame, text="Model Parameters", padding=6)
@@ -5181,7 +5166,7 @@ class ExPlotApp:
         description_frame = tk.Frame(description_grp)
         description_frame.pack(fill='both', expand=True, padx=2, pady=2)
         
-        self.description_text = tk.Text(description_frame, height=4, width=40, wrap=tk.WORD)
+        self.description_text = tk.Text(description_frame, height=3, width=40, wrap=tk.WORD)
         description_scrollbar = ttk.Scrollbar(description_frame, command=self.description_text.yview)
         self.description_text.config(yscrollcommand=description_scrollbar.set)
         
@@ -5190,13 +5175,13 @@ class ExPlotApp:
         
         # Formula display group
         formula_grp = ttk.LabelFrame(frame, text="Model Formula", padding=6)
-        formula_grp.pack(fill='x', padx=6, pady=4, expand=True)
+        formula_grp.pack(fill='x', padx=6, pady=4)
         
         # Formula display with scrollbar
         formula_frame = tk.Frame(formula_grp)
         formula_frame.pack(fill='both', expand=True, padx=2, pady=2)
         
-        self.formula_text = tk.Text(formula_frame, height=5, width=40, wrap=tk.WORD)
+        self.formula_text = tk.Text(formula_frame, height=2, width=40, wrap=tk.WORD)
         formula_scrollbar = ttk.Scrollbar(formula_frame, command=self.formula_text.yview)
         self.formula_text.config(yscrollcommand=formula_scrollbar.set)
         
@@ -5355,19 +5340,47 @@ class ExPlotApp:
         self.description_text.delete(1.0, tk.END)
         self.description_text.insert(tk.END, description)
         
-        # Create parameter entry fields
-        for i, (param_name, default_value) in enumerate(parameters):
-            frame = tk.Frame(self.params_grp)
-            frame.pack(fill='x', pady=2)
-            
-            label = tk.Label(frame, text=f"{param_name} starting value:")
-            label.pack(side=tk.LEFT, padx=2)
-            
+        # Create parameter rows: name | start or fixed value | Fix
+        self.param_fixed_vars = []
+        grid = ttk.Frame(self.params_grp)
+        grid.pack(fill='x')
+        grid.columnconfigure(1, weight=1)
+        ttk.Label(grid, text="Parameter").grid(row=0, column=0, sticky="w", padx=2)
+        ttk.Label(grid, text="Start / fixed value").grid(row=0, column=1, sticky="w", padx=2)
+        ttk.Label(grid, text="Fix").grid(row=0, column=2, padx=2)
+        for i, (param_name, default_value) in enumerate(parameters, start=1):
+            ttk.Label(grid, text=param_name).grid(row=i, column=0, sticky="w", padx=2, pady=1)
             var = tk.DoubleVar(value=default_value)
-            entry = ttk.Entry(frame, textvariable=var, width=10)
-            entry.pack(side=tk.RIGHT, padx=2)
-            
+            ttk.Entry(grid, textvariable=var, width=12).grid(row=i, column=1, sticky="ew", padx=2, pady=1)
+            fixed_var = tk.BooleanVar(value=False)
+            ttk.Checkbutton(grid, variable=fixed_var).grid(row=i, column=2, padx=2, pady=1)
             self.param_entries.append((param_name, var))
+            self.param_fixed_vars.append(fixed_var)
+
+        ttk.Button(self.params_grp, text="Estimate from data",
+                   command=self.estimate_fit_start_values).pack(fill='x', padx=2, pady=(6, 2))
+        ttk.Label(self.params_grp, text="Fix = hold at this value (e.g. baseline = control mean)",
+                  foreground="gray").pack(anchor='w', padx=2)
+
+    def estimate_fit_start_values(self):
+        """Fill the free parameters with starting values computed from the plotted data."""
+        if self._last_fit_xy is None:
+            messagebox.showinfo("Estimate from data", "Generate an XY plot with fitting enabled first, "
+                                                     "then estimate the starting values from its data.")
+            return
+        x, y = self._last_fit_xy
+        model_name = self.fitting_model_var.get()
+        values, fixed = self._fit_param_state()
+        names = [name for name, _ in self.param_entries]
+        estimate, source = fitting.estimate_initial_values(
+            model_name, names, x, y, values, self.generate_model_function(model_name), fixed)
+        for (name, var), value, is_fixed in zip(self.param_entries, estimate, fixed):
+            if not is_fixed:
+                var.set(float(f"{value:.6g}"))
+        if source == 'search':
+            messagebox.showinfo("Estimate from data", "This is a user-defined model, so the starting values "
+                                                     "were found by screening random values. Check that they "
+                                                     "are plausible.")
     
     def save_project(self):
         """Save the current plot settings to a file"""
@@ -5389,8 +5402,10 @@ class ExPlotApp:
                 'use_fitting': self.use_fitting_var.get(),
                 'fitting_model': self.fitting_model_var.get(),
                 'fitting_ci': self.fitting_ci_var.get(),
+                'fitting_level': self.fitting_level_var.get(),
                 'fitting_models': self.fitting_models,
-                'parameters': [(name, var.get()) for name, var in self.param_entries]
+                'parameters': [(name, var.get()) for name, var in self.param_entries],
+                'fixed': [v.get() for v in self.param_fixed_vars]
             }
             
             # Save to JSON file
@@ -5505,6 +5520,7 @@ class ExPlotApp:
                 'show_mean': self.xy_show_mean_var.get() if hasattr(self, 'xy_show_mean_var') else True,
                 'show_mean_errorbars': self.xy_show_mean_errorbars_var.get() if hasattr(self, 'xy_show_mean_errorbars_var') else True,
                 'draw_band': self.xy_draw_band_var.get() if hasattr(self, 'xy_draw_band_var') else False,
+                'spread_points': self.xy_spread_var.get(),
                 'tolerance_band': self.xy_tolerance_band_var.get() if hasattr(self, 'xy_tolerance_band_var') else False,
                 'tolerance_value': self.xy_tolerance_value_var.get() if hasattr(self, 'xy_tolerance_value_var') else 10.0,
                 'tolerance_mode': self.xy_tolerance_mode_var.get() if hasattr(self, 'xy_tolerance_mode_var') else 'mean',
@@ -5581,8 +5597,10 @@ class ExPlotApp:
             'use_fitting': self.use_fitting_var.get(),
             'fitting_model': self.fitting_model_var.get(),
             'fitting_ci': self.fitting_ci_var.get(),
+            'fitting_level': self.fitting_level_var.get(),
             'fitting_models': self.fitting_models,
             'parameters': [(name, var.get()) for name, var in self.param_entries],
+            'fixed': [v.get() for v in self.param_fixed_vars],
             'use_black_lines': self.fitting_use_black_lines_var.get() if hasattr(self, 'fitting_use_black_lines_var') else False,
             'use_black_bands': self.fitting_use_black_bands_var.get() if hasattr(self, 'fitting_use_black_bands_var') else False,
             'use_group_colors': self.fitting_use_group_colors_var.get() if hasattr(self, 'fitting_use_group_colors_var') else True
@@ -5838,6 +5856,8 @@ class ExPlotApp:
                     self.xy_show_mean_errorbars_var.set(xy['show_mean_errorbars'])
                 if 'draw_band' in xy and hasattr(self, 'xy_draw_band_var'):
                     self.xy_draw_band_var.set(xy['draw_band'])
+                spread_val = xy.get('spread_points', 0.0)
+                self.xy_spread_var.set(1.0 if spread_val is True else float(spread_val or 0.0))
                 if 'tolerance_band' in xy and hasattr(self, 'xy_tolerance_band_var'):
                     self.xy_tolerance_band_var.set(xy['tolerance_band'])
                 if 'tolerance_value' in xy and hasattr(self, 'xy_tolerance_value_var'):
@@ -6037,7 +6057,9 @@ class ExPlotApp:
                     self.update_model_parameters()
                     
                 if 'fitting_ci' in xy_settings:
-                    self.fitting_ci_var.set(xy_settings['fitting_ci'])
+                    band, old_level = fitting.migrate_band_setting(xy_settings['fitting_ci'])
+                    self.fitting_ci_var.set(band)
+                    self.fitting_level_var.set(xy_settings.get('fitting_level') or old_level or fitting.DEFAULT_LEVEL)
                     
                 # Set parameter values if available
                 if 'parameters' in xy_settings and hasattr(self, 'param_entries'):
@@ -6045,6 +6067,9 @@ class ExPlotApp:
                     for i, (param_name, param_val) in enumerate(params):
                         if i < len(self.param_entries):
                             self.param_entries[i][1].set(param_val)
+                for i, is_fixed in enumerate(xy_settings.get('fixed', [])):
+                    if i < len(self.param_fixed_vars):
+                        self.param_fixed_vars[i].set(bool(is_fixed))
 
                 # Fitting visual settings
                 if 'use_black_lines' in xy_settings and hasattr(self, 'fitting_use_black_lines_var'):

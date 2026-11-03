@@ -71,7 +71,13 @@ Rows with identical x_categories will be averaged and used to derive error estim
 - **Plot Types**: Bar graphs, Box plots, Violin plots, Strip plots, XY plots, Histograms, Heatmaps
 - **Secondary Y-Axis**: Plot selected columns or groups on a second Y axis (XY overlay and grouped data)
 - **Data Viewer**: Browse and inspect loaded data in a spreadsheet-like interface
-- **Curve Fitting**: Predefined and custom models with parameter estimation
+- **Curve Fitting**: Predefined and custom models, fitted per group (in `explot_fitting.py`, following GraphPad Prism):
+  - Hold any parameter at a constant value (**Fix**), e.g. the baseline at the control mean or a Hill slope at 1
+  - **Estimate from data** computes starting values from the plotted data; every fit also tries them automatically
+  - Confidence or prediction bands (68/90/95/99%) from the full covariance matrix with a t-multiplier;
+    no band is drawn for ambiguous fits
+  - Results list each parameter ± SE with 95% CI, R², Sy.x and DF, and warn about poorly determined or
+    strongly correlated parameters
 - **Statistical Tests**:
   - **Parametric**: Student's t-test, Welch's t-test, Paired t-test
   - **Non-parametric**: Mann-Whitney U, Wilcoxon signed-rank

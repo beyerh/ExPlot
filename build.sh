@@ -4,7 +4,7 @@
  
  # Configuration
  APP_NAME="ExPlot"
- VERSION="${EXPLOT_VERSION:-0.8.0}"
+ VERSION="${EXPLOT_VERSION:-0.8.1}"
  BUILD_DIR="build"
  
  VENV_APP=".venv"
