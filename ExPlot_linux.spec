@@ -11,7 +11,8 @@ a = Analysis(
     datas=[
         ('example_data.xlsx', '.'),
     ] + collect_data_files('ttkbootstrap') + collect_data_files('tkinterdnd2') + collect_data_files('certifi'),
-    hiddenimports=['openpyxl.cell._writer', 'matplotlib.backends.backend_pdf', 'tkinterdnd2', 'certifi'],
+    hiddenimports=['openpyxl.cell._writer', 'matplotlib.backends.backend_pdf', 'tkinterdnd2', 'certifi',
+                   'PIL.ImageTk', 'PIL._tkinter_finder', 'PIL._imagingtk'],  # PIL Tk support for ttkbootstrap images
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

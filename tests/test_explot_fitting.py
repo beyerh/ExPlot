@@ -250,6 +250,14 @@ def test_base10_decay_recovers_parameters():
     assert abs(res.popt[0] - 2.0) < 0.3 and abs(res.popt[1] - 50.0) < 0.5
 
 
+def test_band_too_wide_flags_ambiguous_fits():
+    x = np.linspace(0, 1, 50)
+    y = np.linspace(0, 1, 50)
+    assert not ef.band_too_wide((x, y - 0.1, y + 0.1), y)
+    assert ef.band_too_wide((x, y - 1e6, y + 1e6), y)
+    assert not ef.band_too_wide((x, y - np.nan, y + np.nan), y)   # nothing finite: keep
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

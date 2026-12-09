@@ -435,6 +435,23 @@ def _gradient(model_func, xs, popt, fixed):
     return J
 
 
+def band_too_wide(band, y, factor=10.0):
+    """True if a confidence/prediction band is far wider than the data's range.
+
+    That happens when parameters are poorly determined (e.g. a Hill slope with an
+    enormous SE); drawing it would stretch the Y axis and flatten the data.
+    """
+    _, lo, hi = band
+    y = np.asarray(y, dtype=float)
+    y = y[np.isfinite(y)]
+    data_range = float(np.ptp(y)) if len(y) else 0.0
+    if data_range == 0:
+        data_range = max(abs(float(np.mean(y))) if len(y) else 0.0, 1.0)
+    width = np.asarray(hi, dtype=float) - np.asarray(lo, dtype=float)
+    width = width[np.isfinite(width)]
+    return bool(len(width)) and float(width.max()) > factor * data_range
+
+
 def curve_band(model_func, xs, res, kind=BAND_CONFIDENCE, level=0.95):
     """Return (xs, lower, upper) of the confidence or prediction band, or None."""
     if kind == BAND_NONE or not res.cov_ok or res.dof <= 0:

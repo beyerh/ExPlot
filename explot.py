@@ -949,7 +949,7 @@ class ExPlotApp:
             else:
                 datasets = [(None, df_plot, palette[0] if palette else 'black')]
 
-            all_x, all_y, any_fit = [], [], False
+            all_x, all_y, any_fit, notes = [], [], False, []
             for group_name, sub, group_color in datasets:
                 x = pd.to_numeric(sub[x_col], errors='coerce').to_numpy(dtype=float)
                 y = pd.to_numeric(sub[value_col], errors='coerce').to_numpy(dtype=float)
@@ -974,9 +974,14 @@ class ExPlotApp:
                     fit_color = group_color
                 else:
                     fit_color = 'red'
-                if self.xlogscale_var.get() and x.min() > 0 and x.max() > x.min():
-                    # Evenly spaced on the log axis, so low doses are not drawn as a straight segment
-                    x_smooth = np.geomspace(x.min(), x.max(), 1000)
+                pos = x[x > 0]
+                if self.xlogscale_var.get() and len(pos) and pos.max() > pos.min():
+                    # Evenly spaced on the log axis, so low doses are not drawn as straight segments.
+                    # Starts at the lowest dose above 0: a 0 control cannot be shown on a log axis.
+                    x_smooth = np.geomspace(pos.min(), x.max(), 1000)
+                    if len(pos) < len(x):
+                        notes.append(f"{title or 'Fit'}: {len(x) - len(pos)} point(s) with X ≤ 0 cannot be shown "
+                                     "on the log axis; they are still used in the fit.\n")
                 else:
                     x_smooth = np.linspace(x.min(), x.max(), 1000)
                 with np.errstate(all='ignore'):
@@ -986,6 +991,12 @@ class ExPlotApp:
                         label=(f'Fit: {group_name}' if grouped else f'Fit: {model_name}') if allow_legend else '_nolegend_')
 
                 band = fitting.curve_band(model_func, x_smooth, res, band_kind, level)
+                if band is not None and fitting.band_too_wide(band, y):
+                    # Ambiguous fit (as GraphPad Prism calls it): a band this wide would only
+                    # stretch the Y axis and flatten all data, so it is not drawn.
+                    band = None
+                    notes.append(f"{title or 'Fit'}: no {band_short} band drawn: it would be far wider than the "
+                                 "data because the parameters are poorly determined.\n")
                 if band is not None:
                     band_label = (f'{group_name} {level_text} {band_short}' if grouped
                                   else f'{level_text} {band_kind.lower()}')
@@ -994,6 +1005,8 @@ class ExPlotApp:
                                     label=band_label if allow_legend else '_nolegend_')
                 output.append(self._format_fit_result(title, res, model_info))
 
+            if notes:
+                output.append("Notes\n" + "".join("  " + n for n in notes) + "\n")
             self._last_fit_xy = (np.concatenate(all_x), np.concatenate(all_y)) if all_x else None
             if not any_fit:
                 output.append("No data set could be fitted.\nCheck that your data has enough points per group "
