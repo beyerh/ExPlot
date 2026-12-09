@@ -4,7 +4,7 @@
  
  # Configuration
  APP_NAME="ExPlot"
- VERSION="${EXPLOT_VERSION:-0.8.1}"
+ VERSION="${EXPLOT_VERSION:-0.8.2}"
  BUILD_DIR="build"
  
  VENV_APP=".venv"
@@ -338,7 +338,6 @@
    fi
  
    echo -e "Copying additional files..."
-   cp -r pingouin "${BUILD_DIR}/${APP_NAME}.app/Contents/MacOS/"
    cp -r example_data.xlsx "${BUILD_DIR}/${APP_NAME}.app/Contents/MacOS/"
 
    echo -e "Build completed: ${BUILD_DIR}/${APP_NAME}.app"

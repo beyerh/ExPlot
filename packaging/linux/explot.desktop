@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ExPlot
+GenericName=Data Plotting and Statistics
+Comment=Plot experimental data with statistics and curve fitting
+Exec=ExPlot
+Icon=explot
+Terminal=false
+Categories=Science;Education;DataVisualization;
+Keywords=plot;graph;statistics;curve fitting;data;excel;csv;
+StartupNotify=true

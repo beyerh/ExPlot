@@ -88,13 +88,13 @@ def load_colors_palettes(colors_file, palettes_file):
     Falls back to defaults when files are missing.
     """
     if os.path.exists(colors_file):
-        with open(colors_file, 'r') as f:
+        with open(colors_file, 'r', encoding='utf-8') as f:
             custom_colors = json.load(f)
     else:
         custom_colors = DEFAULT_COLORS.copy()
 
     if os.path.exists(palettes_file):
-        with open(palettes_file, 'r') as f:
+        with open(palettes_file, 'r', encoding='utf-8') as f:
             loaded = json.load(f)
             custom_palettes = {k: [to_hex(c) for c in v] for k, v in loaded.items()}
     else:
@@ -105,11 +105,11 @@ def load_colors_palettes(colors_file, palettes_file):
 
 def save_colors_palettes(custom_colors, custom_palettes, colors_file, palettes_file):
     """Persist custom colors and palettes to JSON files."""
-    with open(colors_file, 'w') as f:
+    with open(colors_file, 'w', encoding='utf-8') as f:
         json.dump(custom_colors, f, indent=2)
     # Always save palettes as hex
     palettes_hex = {k: [to_hex(c) for c in v] for k, v in custom_palettes.items()}
-    with open(palettes_file, 'w') as f:
+    with open(palettes_file, 'w', encoding='utf-8') as f:
         json.dump(palettes_hex, f, indent=2)
 
 

@@ -1,0 +1,4 @@
+#!/bin/sh
+# AppImage entry point: start the PyInstaller build bundled in usr/lib/explot.
+HERE="$(dirname "$(readlink -f "$0")")"
+exec "$HERE/usr/lib/explot/ExPlot" "$@"

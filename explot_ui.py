@@ -23,7 +23,67 @@ def config_dir():
         return Path.home() / "Library" / "Application Support" / "ExPlot"
     if sys.platform.startswith("win"):
         return Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))) / "ExPlot"
-    return Path.home() / ".config" / "ExPlot"
+    legacy = Path.home() / ".config" / "ExPlot"
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg and Path(xdg).is_absolute():
+        target = Path(xdg) / "ExPlot"
+        # keep using settings created by earlier versions in ~/.config
+        return legacy if legacy.exists() and not target.exists() else target
+    return legacy
+
+
+# ----------------------------------------------------------------------------
+# Interface font
+# ----------------------------------------------------------------------------
+
+_UI_FONT_FAMILY = None
+
+
+def ui_font_family():
+    """Family for the interface font: the platform UI font, on Linux the desktop's default sans-serif.
+
+    On Linux the family comes from fontconfig (``fc-match sans-serif``), e.g. Ubuntu,
+    Noto Sans, Cantarell or DejaVu Sans, so it always exists and matches the desktop.
+    """
+    global _UI_FONT_FAMILY
+    if _UI_FONT_FAMILY is None:
+        if sys.platform.startswith("win"):
+            _UI_FONT_FAMILY = "Segoe UI"
+        elif sys.platform == "darwin":
+            _UI_FONT_FAMILY = "SF Pro Text"
+        else:
+            family = _run(["fc-match", "-f", "%{family[0]}", "sans-serif"]).strip()
+            _UI_FONT_FAMILY = family or "DejaVu Sans"
+    return _UI_FONT_FAMILY
+
+
+def ui_font(windows=10, darwin=12, linux=10):
+    """(family, size) of the interface font with a per-platform size."""
+    size = windows if sys.platform.startswith("win") else darwin if sys.platform == "darwin" else linux
+    return (ui_font_family(), size)
+
+
+def font_self_check(root):
+    """Report how Tk renders fonts: (ok, text).  Used by ``launch.py --check-fonts`` in CI.
+
+    On Linux, smooth (anti-aliased) text needs a Tk built with Xft that can see the
+    system fonts through fontconfig; without it Tk falls back to bitmap fonts.
+    """
+    try:
+        fontsystem = str(root.tk.call("::tk::pkgconfig", "get", "fontsystem"))
+    except Exception:
+        fontsystem = "unknown"
+    families = set(tkfont.families(root))
+    family = ui_font_family()
+    actual = tkfont.Font(root=root, family=family, size=10).actual("family")
+    lines = [f"Tk {root.tk.call('info', 'patchlevel')}", f"font system: {fontsystem}",
+             f"font families visible: {len(families)}", f"interface font: {family} -> rendered as {actual}"]
+    ok = True
+    if sys.platform.startswith("linux"):
+        # 'x11' = core bitmap fonts.  Older Tk may not report the font system ('unknown');
+        # then the deciding test is that Tk sees and uses the fontconfig family.
+        ok = fontsystem != "x11" and family in families and actual == family
+    return ok, "\n".join(lines)
 
 
 # ----------------------------------------------------------------------------

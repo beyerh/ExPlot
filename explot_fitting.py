@@ -16,7 +16,9 @@ Follows GraphPad Prism's approach to nonlinear regression:
   poorly determined or strongly correlated parameters are reported.
 """
 
+import keyword
 import math
+import re
 import warnings
 from dataclasses import dataclass, field
 
@@ -56,6 +58,226 @@ def migrate_band_setting(value):
     if text.startswith("95"):
         return BAND_CONFIDENCE, "95%"
     return BAND_NONE, None
+
+
+# ----------------------------------------------------------------------------
+# Model formulas
+# ----------------------------------------------------------------------------
+
+_FORMULA_LINE = re.compile(r'^\s*y\s*=(?!=)\s*(.+?)\s*$')
+
+
+def formula_rhs(formula):
+    """Right-hand side of the first ``y = ...`` line of a model formula, or ''.
+
+    Accepts any spacing around ``=`` (``y=A*x``, ``y = A*x``); comment lines are skipped.
+    """
+    for line in str(formula or "").split('\n'):
+        if line.lstrip().startswith('#'):
+            continue
+        m = _FORMULA_LINE.match(line)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _safe_identifier(name, taken):
+    """A valid Python argument name for parameter ``name`` (e.g. 'lambda' -> 'lambda_')."""
+    if name.isidentifier() and not keyword.iskeyword(name) and name != 'x':
+        return name
+    base = re.sub(r'\W', '_', name) or 'p'
+    if base[0].isdigit():
+        base = '_' + base
+    cand = base + '_'
+    while keyword.iskeyword(cand) or cand in taken:
+        cand += '_'
+    return cand
+
+
+def _formula_functions():
+    """Functions and constants a model formula may use (all vectorised over x)."""
+    from scipy import special
+    funcs = {name: getattr(np, name) for name in (
+        'exp', 'expm1', 'log', 'log10', 'log2', 'log1p', 'sqrt', 'cbrt', 'abs', 'sign',
+        'sin', 'cos', 'tan', 'arcsin', 'arccos', 'arctan', 'arctan2', 'sinh', 'cosh', 'tanh',
+        'arcsinh', 'arccosh', 'arctanh', 'power', 'maximum', 'minimum', 'where', 'heaviside',
+        'floor', 'ceil', 'clip', 'hypot', 'deg2rad', 'rad2deg')}
+    funcs.update(asin=np.arcsin, acos=np.arccos, atan=np.arctan, atan2=np.arctan2,
+                 asinh=np.arcsinh, acosh=np.arccosh, atanh=np.arctanh, fabs=np.abs, pow=np.power,
+                 radians=np.deg2rad, degrees=np.rad2deg, max=np.maximum, min=np.minimum,
+                 erf=special.erf, erfc=special.erfc, gamma=special.gamma, gammaln=special.gammaln,
+                 ndtr=special.ndtr)
+    consts = {'pi': math.pi, 'e': math.e, 'inf': math.inf}
+    return funcs, consts
+
+
+_ALLOWED_NODES = (
+    'Expression', 'BinOp', 'UnaryOp', 'Compare', 'IfExp', 'Call', 'Name', 'Load', 'Constant',
+    'Attribute', 'Add', 'Sub', 'Mult', 'Div', 'FloorDiv', 'Mod', 'Pow', 'USub', 'UAdd',
+    'BitAnd', 'BitOr', 'Invert', 'Lt', 'LtE', 'Gt', 'GtE', 'Eq', 'NotEq',
+)
+
+
+def _check_formula(tree, names, funcs, consts):
+    """Allow only arithmetic on numbers, x, parameters and whitelisted math functions."""
+    import ast
+    for node in ast.walk(tree):
+        kind = type(node).__name__
+        if kind not in _ALLOWED_NODES:
+            raise ValueError(f"'{kind}' is not allowed in a formula (use arithmetic and math functions only)")
+        if isinstance(node, ast.Constant) and not isinstance(node.value, (int, float)):
+            raise ValueError("only numbers are allowed as constants in a formula")
+        if isinstance(node, ast.Attribute):
+            # np.exp / numpy.exp / math.exp are accepted as plain exp
+            if not (isinstance(node.value, ast.Name) and node.value.id in ('np', 'numpy', 'math')
+                    and node.attr in funcs):
+                raise ValueError(f"unknown function '{ast.unparse(node)}'")
+        if isinstance(node, ast.Call):
+            fn = node.func
+            fname = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else None
+            if fname not in funcs or node.keywords:
+                raise ValueError(f"unknown function '{ast.unparse(fn)}'")
+            if isinstance(fn, ast.Name) and fn.id in names:
+                raise ValueError(f"'{fn.id}' is a parameter, so it cannot also be used as a function")
+        if isinstance(node, ast.Name) and node.id not in ('np', 'numpy', 'math'):
+            if node.id not in names and node.id not in funcs and node.id not in consts:
+                raise ValueError(f"unknown name '{node.id}' (not a parameter, x or a math function)")
+
+
+def build_model_function(formula, param_names):
+    """Compile ``model_func(x, *params)`` from a formula's ``y = ...`` line.
+
+    Only arithmetic, ``x``, the parameters, numbers and common math functions
+    (exp, log, log10, sqrt, sin, erf, ...) are accepted, so a formula from a
+    shared project file cannot run arbitrary code.  Parameter names that are not
+    valid Python names (reserved words such as ``lambda``) are renamed
+    internally; callers still pass values positionally in ``param_names`` order.
+    Raises ValueError for an unusable formula.
+    """
+    import ast
+    import types
+    rhs = formula_rhs(formula)
+    if not rhs:
+        raise ValueError("the formula needs a line of the form 'y = ...'")
+    names = list(param_names)
+    taken = set(names)
+    args = []
+    for name in names:
+        safe = _safe_identifier(name, taken)
+        taken.add(safe)
+        if safe != name:
+            rhs = re.sub(rf'(?<![\w.]){re.escape(name)}(?!\w)', safe, rhs)
+        args.append(safe)
+    if len(set(args)) != len(args):
+        raise ValueError("parameter names must be unique")
+    funcs, consts = _formula_functions()
+    # A parameter may share a name with a function or constant (e.g. 'gamma', 'e'): the parameter wins
+    try:
+        tree = ast.parse(rhs, mode='eval')
+    except SyntaxError as e:
+        raise ValueError(f"invalid formula: {e.msg}") from None
+    _check_formula(tree, set(args) | {'x'}, funcs, consts)
+    module = types.SimpleNamespace(**funcs)
+    env = {'__builtins__': {}, **funcs, **consts, 'np': module, 'numpy': module, 'math': module}
+    code = compile(tree, "<model formula>", "eval")
+
+    def model_func(x, *params):
+        if len(params) != len(args):
+            raise TypeError(f"model expects {len(args)} parameters, got {len(params)}")
+        local = dict(zip(args, params))
+        local['x'] = x
+        return eval(code, env, local)  # noqa: S307 - the expression was validated above
+
+    return model_func
+
+
+# ----------------------------------------------------------------------------
+# Built-in model library updates
+# ----------------------------------------------------------------------------
+
+# Fingerprints of every built-in model definition ever shipped, including the
+# current ones (tests/test_explot_fitting.py checks this; add new ones when a
+# built-in model changes).  A user's copy that matches one of these
+# was never edited, so it can be replaced when the built-in model is corrected.
+LEGACY_DEFAULT_FINGERPRINTS = {
+    'Base-10 Exponential Decay': {'3f90794c84a9f85c'},
+    'Binding Isotherm': {'ba598563f9a54aad'},
+    'Biphasic Dose Response': {'4e34103e3eb15e9d', '9f6c18dc4f5b29ed'},
+    'Boltzmann Sigmoid': {'c8de6a336465aff1'},
+    'Combination Index': {'0c5b388fddfdd094'},
+    'Competitive Inhibition': {'25baafb4e4d100f4', 'ec0bc528b4663fc4'},
+    'Cubic': {'25a2eba7b8a1d136'},
+    'Damped Oscillation': {'d5237db7c51eb627'},
+    'Double Exponential': {'e0224ca932ac2b30'},
+    'Drug Interaction (Greco)': {'cdfe7078333060b3'},
+    'EC50 with Variable Slope': {'064d814fab9cdc45'},
+    'Exponential': {'9b5fae70e09aeba5'},
+    'Exponential Survival': {'9732c2ffda50cbd1'},
+    'Five-Parameter Logistic': {'5e7e26c43b819384'},
+    'Four-Parameter Logistic': {'99ad03e8322ead85', 'b6d81f4d2ddff00f'},
+    'Gaussian': {'c2372d85679d82b9'},
+    'Gompertz Growth': {'562ff98d8bfb459f', 'f8ee414ad2d1369f'},
+    'Gompertz-Makeham': {'c4f3cb7ab129907e'},
+    'Hill Binding': {'64d705dcc38b532b'},
+    'Hormesis (Brain-Cousens)': {'75a4bc99396a767c'},
+    'Hormesis (U-shaped)': {'278f6b047595068e'},
+    'Isobologram': {'2add87e45fec8fba', 'ad5fe0e35a8fc04c'},
+    'Linear Regression': {'87e9f5056d8e6a51'},
+    'Log-logistic Survival': {'2cfe7e55aa869736', 'b83c8b5f8a56005e'},
+    'Lorentzian': {'dac63505f7d4f225'},
+    'Michaelis-Menten': {'c38c217c8a68a412'},
+    'Non-competitive Inhibition': {'63ba41baf245cf4e', 'afb02fe1ee36cf15'},
+    'Power Law': {'0bb1c01350e1f33b'},
+    'Quadratic': {'1830818652e8c3ce'},
+    'Sigmoidal Growth': {'0c9b78a2582180b1'},
+    'Sine Wave': {'785b3e3367c696d1'},
+    'Single Exponential': {'8c0fae1f3a113fe1'},
+    'Substrate Inhibition': {'a2593acc4ce72920'},
+    'Triple Exponential': {'3d2a588c65c76f56'},
+    'Weibull Survival': {'ae327f4b62c53233'},
+}
+
+
+def model_fingerprint(info):
+    """Short hash of a model definition (tuples and JSON lists hash the same)."""
+    import hashlib
+    import json
+    canon = json.dumps(json.loads(json.dumps(info)), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:16]
+
+
+def upgrade_models(user_models, defaults, seen_defaults=None):
+    """Bring a user's saved model library up to date with the built-in models.
+
+    * An unedited copy of an old built-in model is replaced by the current one,
+      or removed if that built-in model no longer exists (it was replaced under
+      a new name).  Edited copies and the user's own models are never touched.
+    * Built-in models the user has not seen yet are added.  ``seen_defaults`` is
+      the set of built-in names known at the last start; a built-in the user
+      deleted on purpose is therefore not added back.  ``None`` (no record yet)
+      adds every missing built-in model.
+
+    Returns (models, changes) where changes is a list of short descriptions.
+    """
+    models = dict(user_models)
+    changes = []
+    current = {name: model_fingerprint(info) for name, info in defaults.items()}
+    for name in list(models):
+        fp = model_fingerprint(models[name])
+        if fp not in LEGACY_DEFAULT_FINGERPRINTS.get(name, ()):
+            continue
+        if name in defaults:
+            if fp != current[name]:
+                models[name] = defaults[name]
+                changes.append(f"updated '{name}'")
+        else:
+            del models[name]
+            changes.append(f"removed outdated '{name}'")
+    for name, info in defaults.items():
+        if name not in models and (seen_defaults is None or name not in seen_defaults):
+            models[name] = info
+            changes.append(f"added '{name}'")
+    return models, changes
 
 
 # ----------------------------------------------------------------------------
@@ -182,8 +404,8 @@ def _diagnose(res, free_idx):
     poor = [res.param_names[i] for i in free_idx
             if res.popt[i] != 0 and perr[i] > abs(res.popt[i])]
     if poor:
-        notes.append(f"Poorly determined: {', '.join(poor)} (SE larger than the value). "
-                     "The data do not define this parameter well.")
+        notes.append(f"SE larger than the value: {', '.join(poor)}. Expected when a parameter is close to "
+                     "zero (e.g. a baseline near 0); otherwise the data do not define it well.")
     worst = None
     for a_pos, i in enumerate(free_idx):
         for j in free_idx[a_pos + 1:]:
@@ -338,8 +560,8 @@ def _rules(model_name, x, y, cur):
         return {"A": lo, "B": 1.0, "C": s['xhalf_pos'], "D": hi, "E": 1.0}
     if model_name == "Biphasic Dose Response":
         lx = math.log10(s['xhalf_pos'])
-        return {"ymin": lo, "ymax1": lo + (hi - lo) / 2, "ymax2": hi, "logEC50_1": lx - 0.5,
-                "logEC50_2": lx + 0.5, "nH1": 1.0, "nH2": 1.0}
+        return {"bottom": lo, "top": hi, "frac": 0.5, "logEC50_1": lx - 1.0,
+                "logEC50_2": lx + 1.0, "nH1": 1.0, "nH2": 1.0}
     if model_name in ("Binding Isotherm", "Hill Binding"):
         base, amp, kd = _saturation(s)
         return {"A0": base, "A1": amp, "KD": kd, "n": 1.0}
@@ -351,6 +573,14 @@ def _rules(model_name, x, y, cur):
         _, amp, kd = _saturation(s)
         factor = 1 + cur.get("I", 0) / cur["Ki"] if cur.get("Ki") else 1
         return {"Vmax": (lo + amp) * factor, "Km": kd}
+    if model_name == "Hormesis (Brain-Cousens)":
+        # top = control level (lowest doses), bottom = high-dose level, f from the low-dose bump
+        bump = max(s['ymax'] - lo, 0.0) if hi < lo else max(lo - s['ymin'], 0.0)
+        return {"slope": 1.0 if hi < lo else -1.0, "bottom": hi, "top": lo, "ED": s['xhalf_pos'],
+                "f": (bump if hi < lo else -bump) / s['xhalf_pos']}
+    if model_name == "Isobologram":
+        return {"EC50_A": 1.05 * s['xmax'] if s['xmax'] > 0 else cur.get("EC50_A"),
+                "EC50_B": 1.05 * s['ymax'] if s['ymax'] > 0 else cur.get("EC50_B"), "alpha": 0.0}
     if model_name == "Hormesis (U-shaped)":
         return {"ymin": lo, "ymax": hi, "EC50": s['xhalf_pos'], "slope": 1.0,
                 "stim": 0.3 * abs(hi - lo), "stimEC50": s['minpos']}
@@ -382,6 +612,14 @@ def _rules(model_name, x, y, cur):
     if model_name in ("Sine Wave", "Damped Oscillation"):
         y0, amp, f, phi = _oscillation(x, y, s)
         return {"y0": y0, "A": amp, "f": f, "phi": phi, "lambda": 1 / xr}
+    if model_name == "Base-10 Exponential Decay":
+        # linear in A0, A1: ordinary least squares gives the exact solution
+        design = np.column_stack([np.ones_like(x), 10.0 ** (-x)])
+        ok = np.all(np.isfinite(design), axis=1)
+        if ok.sum() >= 2:
+            (a0, a1), *_ = np.linalg.lstsq(design[ok], y[ok], rcond=None)
+            return {"A0": float(a0), "A1": float(a1)}
+        return {}
     if model_name in ("Single Exponential", "Double Exponential", "Triple Exponential"):
         k = math.log(2) / (s['xhalf'] - s['xmin']) if s['xhalf'] > s['xmin'] else 3 / xr
         parts = {"Single Exponential": [1.0], "Double Exponential": [1.0, 5.0],

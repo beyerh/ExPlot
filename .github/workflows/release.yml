@@ -36,8 +36,47 @@ jobs:
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-  macos:
+  # Validation tests (statistics against R, fitting, CSV reading) on every
+  # platform and with the pinned Intel-compatibility versions; no build or
+  # release happens if any of them fails.
+  test:
     needs: prep
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,  requirements: requirements.txt }
+          - { os: windows-latest, requirements: requirements.txt }
+          - { os: macos-latest,   requirements: requirements.txt }
+          - { os: macos-latest,   requirements: requirements_intel_compatibility.txt }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --only-binary=:all: -r ${{ matrix.requirements }}
+
+      - name: Run tests
+        shell: bash
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          status=0
+          for t in tests/test_*.py; do
+            echo "::group::$t"
+            python "$t" || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+
+  macos:
+    needs: [prep, test]
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -88,7 +127,7 @@ jobs:
           path: release_assets/*.dmg
 
   windows:
-    needs: prep
+    needs: [prep, test]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -121,9 +160,88 @@ jobs:
           name: windows
           path: ExPlot_v*_Windows.zip
 
+  linux:
+    needs: [prep, test]
+    # Oldest supported Ubuntu runner: an AppImage runs on systems with the same or a
+    # newer glibc (2.35 here), i.e. most distributions released since 2022.
+    runs-on: ubuntu-22.04
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: "1"  # runners have no FUSE
+      ARCH: x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set app version
+        run: sed -i 's/^VERSION = ".*"$/VERSION = "${{ needs.prep.outputs.version }}"/' explot.py
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          # Ubuntu's Tk is built with Xft (smooth, anti-aliased fonts); xvfb for the checks
+          sudo apt-get install -y libtcl8.6 libtk8.6 libxft2 fontconfig fonts-dejavu-core xvfb xauth
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Check fonts of the build Python
+        run: xvfb-run -a python launch.py --check-fonts
+
+      - name: Build with PyInstaller
+        run: pyinstaller --noconfirm --clean ExPlot_linux.spec
+
+      - name: Assemble AppDir
+        run: |
+          set -e
+          mkdir -p AppDir/usr/lib AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          cp -a dist/ExPlot AppDir/usr/lib/explot
+          install -m 755 packaging/linux/AppRun AppDir/AppRun
+          cp packaging/linux/explot.desktop AppDir/explot.desktop
+          cp packaging/linux/explot.desktop AppDir/usr/share/applications/explot.desktop
+          python -c "from PIL import Image; im = Image.open('explot.icns'); im.load(); im.resize((256, 256), Image.LANCZOS).save('AppDir/explot.png')"
+          cp AppDir/explot.png AppDir/.DirIcon
+          cp AppDir/explot.png AppDir/usr/share/icons/hicolor/256x256/apps/explot.png
+
+      - name: Build AppImage
+        run: |
+          set -e
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ./appimagetool AppDir "ExPlot_v${{ needs.prep.outputs.version }}_Linux_x86_64.AppImage"
+          ls -lh ExPlot_v*.AppImage
+
+      - name: Check AppImage (fonts and start-up)
+        run: |
+          set -e
+          APP="./ExPlot_v${{ needs.prep.outputs.version }}_Linux_x86_64.AppImage"
+          chmod +x "$APP"
+          # Fails if the bundled Tk would draw bitmap fonts instead of smooth fonts
+          xvfb-run -a "$APP" --check-fonts
+          # The app must still be running after 25 s (exit code 124 = stopped by timeout)
+          set +e
+          timeout --kill-after=5 25 xvfb-run -a "$APP" > startup.log 2>&1
+          rc=$?
+          set -e
+          cat startup.log
+          if [ "$rc" -ne 124 ]; then
+            echo "::error::ExPlot exited during start-up (exit code $rc)"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: ExPlot_v*_Linux_x86_64.AppImage
+
   release:
     if: inputs.create_release
-    needs: [prep, macos, windows]
+    needs: [prep, macos, windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -145,4 +263,4 @@ jobs:
             --target "${{ github.sha }}" \
             --title "ExPlot v${{ needs.prep.outputs.version }}" \
             --generate-notes \
-            artifacts/*.dmg artifacts/*.zip
+            artifacts/*.dmg artifacts/*.zip artifacts/*.AppImage

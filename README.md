@@ -32,6 +32,17 @@ When you first try to open ExPlot from Applications, macOS will show:
 1. Go to **Privacy & Security** (or **Security & Privacy**)
 2. Scroll down and click **"Open Anyway"** (or **"Allow"**)
 
+# Linux Installation
+
+Download `ExPlot_v<version>_Linux_x86_64.AppImage` from the [releases](https://github.com/beyerh/ExPlot/releases) page, make it executable and start it:
+
+```bash
+chmod +x ExPlot_v*_Linux_x86_64.AppImage
+./ExPlot_v*_Linux_x86_64.AppImage
+```
+
+It runs on x86_64 distributions with glibc 2.35 or newer (e.g. Ubuntu 22.04+, Debian 12+, Fedora 36+) and needs no installation. To add it to the application menu, use a tool such as Gear Lever or AppImageLauncher. `./ExPlot_v*.AppImage --check-fonts` reports whether the interface text is drawn with smooth fonts.
+
 # Data structure
 
 Provide an Excel file with one or several sheets, or a CSV/TSV file, for the data sets to be plotted. The data should be in one of the following formats:
@@ -114,7 +125,7 @@ File --> Load Example Data
 
 ## Packaged App
 
-Packaged app for macOS and Windows can be downloaded from the [releases](https://github.com/beyerh/ExPlot/releases) page.
+Packaged apps for macOS, Windows and Linux (AppImage) can be downloaded from the [releases](https://github.com/beyerh/ExPlot/releases) page.
 
 ## Create environment manually
 

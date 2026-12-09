@@ -6,19 +6,16 @@ seaborn==0.13.2
 scipy==1.15.2
 
 # Statistics and data analysis
-pingouin==0.5.5
 scikit-posthocs==0.11.4
 statsmodels==0.14.4
 patsy==1.0.1
-scikit-learn==1.6.1
 
 # Excel and data handling
 openpyxl>=3.0.7
 xlrd>=2.0.1
 
-# Image and PDF handling
+# Images and GUI
 Pillow==10.4.0
-PyMuPDF==1.26.0
 ttkbootstrap==2.2.2
 tkinterdnd2==0.6.3
 

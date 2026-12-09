@@ -95,7 +95,7 @@ def test_fixing_baseline_and_slope_identifies_ec50():
     res = ef.fit_model(hill, XH, YH, starts, fixed, HILL_NAMES)
     assert abs(res.popt[2] - 0.393) < 0.005 and res.perr[2] < 0.1
     assert res.popt[0] == entries[0] and res.popt[3] == 1.0
-    assert not any("Poorly determined" in note for note in res.notes)
+    assert not any("SE larger than the value" in note for note in res.notes)
 
 
 def test_rules_rescue_fit_from_bad_default_start():
@@ -160,9 +160,94 @@ def test_rules_cover_all_builtin_models():
         cur = [p[1] for p in info["parameters"]]
         _, source = ef.estimate_initial_values(name, names, x, np.clip(y / 7, 0.01, 0.99)
                                                if "Survival" in name else y, cur)
-        if source != "rules" and not re.search("Combination|Isobologram|Makeham", name):
+        if source != "rules" and not re.search("Drug Interaction|Makeham", name):
             missing.append(name)
     assert not missing, missing
+
+
+
+def _builtin_models():
+    import ast
+    src = open(os.path.join(os.path.dirname(__file__), "..", "explot.py"), encoding="utf-8").read()
+    block = src[src.index("self.default_fitting_models = {"):src.index("# Load saved models or initialize")]
+    return ast.literal_eval(block[block.index("{"):block.rindex("}") + 1])
+
+
+def test_every_builtin_model_compiles():
+    broken = []
+    for name, info in _builtin_models().items():
+        try:
+            f = ef.build_model_function(info["formula"], [p[0] for p in info["parameters"]])
+            with np.errstate(all="ignore"):
+                f(np.array([1.0, 2.0]), *[p[1] for p in info["parameters"]])
+        except Exception as e:  # noqa: BLE001
+            broken.append(f"{name}: {e}")
+    assert not broken, broken
+
+
+def test_reserved_word_parameter_fits():
+    # 'lambda' is a Python keyword; it must still work as a parameter name
+    f = ef.build_model_function("# survival\ny = exp(-lambda * x)", ["lambda"])
+    x = np.linspace(0, 20, 15)
+    y = np.exp(-0.15 * x)
+    res = ef.fit_model(f, x, y, [[0.05]], [False], ["lambda"])
+    assert abs(res.popt[0] - 0.15) < 1e-6
+
+
+def test_formula_line_spacing_and_errors():
+    assert ef.formula_rhs("# c\ny=A*x+B") == "A*x+B"
+    assert ef.formula_rhs("  y   =  A * x") == "A * x"
+    assert ef.formula_rhs("# y = commented out\ny = 2*x") == "2*x"
+    assert ef.formula_rhs("y == x") == ""
+    f = ef.build_model_function("y=A*x+B", ["A", "B"])
+    assert f(2.0, 3.0, 1.0) == 7.0
+    for bad in ("A * x", "y = A *"):
+        try:
+            ef.build_model_function(bad, ["A"])
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted bad formula {bad!r}")
+
+
+
+def test_current_builtin_models_are_fingerprinted():
+    # Needed so later corrections reach users whose copy is unedited: add the
+    # printed fingerprint to LEGACY_DEFAULT_FINGERPRINTS when a built-in changes.
+    missing = {name: ef.model_fingerprint(info) for name, info in _builtin_models().items()
+               if ef.model_fingerprint(info) not in ef.LEGACY_DEFAULT_FINGERPRINTS.get(name, ())}
+    assert not missing, missing
+
+
+def test_upgrade_models_keeps_user_edits():
+    defaults = _builtin_models()
+    old_iso = {"parameters": [["EC50_A", 10.0], ["EC50_B", 20.0], ["alpha", 1.0], ["effect_level", 0.5]],
+               "formula": "# Isobologram equation for drug combinations\ny = EC50_B * (1 - x/EC50_A) / (1 - alpha * x/EC50_A)",
+               "description": "Represents the concentrations of two drugs needed to achieve a specific effect level (e.g., 50% inhibition). The curve shape indicates synergy (concave), additivity (linear), or antagonism (convex). Used to design optimal drug combination strategies in pharmacology."}
+    assert ef.model_fingerprint(old_iso) in ef.LEGACY_DEFAULT_FINGERPRINTS["Isobologram"]
+    edited = dict(old_iso, description="my notes")
+    mine = {"parameters": [["A", 1.0]], "formula": "y = A * x", "description": ""}
+    user = {"Isobologram": old_iso, "Mine": mine, "Linear Regression": defaults["Linear Regression"]}
+    models, changes = ef.upgrade_models(user, defaults, seen_defaults=set(defaults) - {"Gaussian"})
+    assert models["Isobologram"] == defaults["Isobologram"]
+    assert models["Mine"] == mine
+    assert "Gaussian" in models and "Lorentzian" not in models   # only unseen built-ins are added
+    models, _ = ef.upgrade_models({"Isobologram": edited}, defaults, seen_defaults=set(defaults))
+    assert models["Isobologram"] == edited                          # user's edit is kept
+
+
+
+def test_base10_decay_recovers_parameters():
+    info = _builtin_models()["Base-10 Exponential Decay"]
+    names = [p[0] for p in info["parameters"]]
+    f = ef.build_model_function(info["formula"], names)
+    x = np.repeat(np.linspace(0, 3, 7), 3)
+    y = 2.0 + 50.0 * 10.0 ** (-x) + np.tile([0.3, -0.2, -0.1], 7)
+    est, source = ef.estimate_initial_values("Base-10 Exponential Decay", names, x, y, [1.0, 1.0])
+    assert source == "rules"
+    res = ef.fit_model(f, x, y, ef.start_candidates("Base-10 Exponential Decay", names, x, y, [1.0, 1.0],
+                                                    [False, False], f), [False, False], names)
+    assert np.allclose(res.popt, est, rtol=1e-6)        # linear model: the rule is already the solution
+    assert abs(res.popt[0] - 2.0) < 0.3 and abs(res.popt[1] - 50.0) < 0.5
 
 
 if __name__ == "__main__":

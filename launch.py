@@ -13,6 +13,7 @@ import ttkbootstrap.localization
 ttkbootstrap.localization.initialize_localities = lambda *args, **kwargs: None
 
 from ttkbootstrap_theme import setup_theme, get_available_themes, resolve_theme_name
+from explot_ui import ui_font
 
 # Global flag to prevent multiple cleanup calls
 _cleanup_called = False
@@ -59,8 +60,23 @@ def cleanup(root, app):
             # Window already destroyed, which is fine
             pass
 
+def check_fonts():
+    """``--check-fonts``: report the font rendering of this build and exit (1 = bitmap fonts)."""
+    from explot_ui import font_self_check
+    root = tk.Tk()
+    root.withdraw()
+    ok, report = font_self_check(root)
+    root.destroy()
+    print(report)
+    print("FONT CHECK " + ("OK" if ok else "FAILED: Tk will draw blurry/jagged bitmap fonts"))
+    sys.exit(0 if ok else 1)
+
+
 def main():
     """Launch the application with ttkbootstrap theming."""
+    if "--check-fonts" in sys.argv[1:]:
+        check_fonts()
+
     # Create the root window with ttkbootstrap
     root = tk.Tk()
 
@@ -329,12 +345,8 @@ def _update_theme_dependent_styles(style, dark_mode):
     padding_small = {'padding': 4}
     
     # Platform-specific font settings
-    if sys.platform == 'Windows':
-        default_font = ('Segoe UI', 9)
-    elif sys.platform == 'Darwin':  # macOS
-        default_font = ('SF Pro Text', 12)
-    else:  # Linux and others
-        default_font = ('DejaVu Sans', 10)
+    # Interface font (desktop default sans-serif on Linux)
+    default_font = ui_font(9, 12, 10)
     
     # Get current theme colors
     try:
@@ -365,9 +377,7 @@ def _update_theme_dependent_styles(style, dark_mode):
     # Configure entry and combobox
     entry_style = {
         'padding': 5,
-        'font': ('Segoe UI', 10) if sys.platform == 'win32' else
-               ('SF Pro Text', 12) if sys.platform == 'darwin' else
-               ('Ubuntu', 10)
+        'font': ui_font(10, 12, 10)
     }
     style.configure('TEntry', **entry_style)
     style.configure('TCombobox', **entry_style)

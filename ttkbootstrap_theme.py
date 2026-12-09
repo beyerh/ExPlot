@@ -15,6 +15,8 @@ from ttkbootstrap.style import Style
 from ttkbootstrap.constants import *
 from ttkbootstrap.themes.standard import STANDARD_THEMES
 
+from explot_ui import ui_font
+
 # Themes removed in ttkbootstrap 2.x (old Bootswatch names) mapped to the
 # closest -light/-dark replacement, so saved preferences keep working.
 LEGACY_THEME_MAP = {
@@ -218,9 +220,7 @@ def _setup_nord_theme(style, variant='nord'):
     style.configure('TButton',
         padding=6,
         relief='flat',
-        font=('Segoe UI', 10) if platform.system() == 'Windows' else 
-            ('SF Pro Text', 12) if platform.system() == 'Darwin' else 
-            ('DejaVu Sans', 10),
+        font=ui_font(10, 12, 10),
         background=style.colors.primary,
         foreground=style.colors.selectfg,
         borderwidth=1,
@@ -250,17 +250,13 @@ def _setup_nord_theme(style, variant='nord'):
     style.configure('TCheckbutton',
         background=style.colors.bg,
         foreground=style.colors.fg,
-        font=('Segoe UI', 10) if platform.system() == 'Windows' else 
-            ('SF Pro Text', 12) if platform.system() == 'Darwin' else 
-            ('DejaVu Sans', 10)
+        font=ui_font(10, 12, 10)
     )
     
     style.configure('TRadiobutton',
         background=style.colors.bg,
         foreground=style.colors.fg,
-        font=('Segoe UI', 10) if platform.system() == 'Windows' else 
-            ('SF Pro Text', 12) if platform.system() == 'Darwin' else 
-            ('DejaVu Sans', 10)
+        font=ui_font(10, 12, 10)
     )
     
     # Map the active states for labels only
@@ -284,9 +280,7 @@ def _setup_nord_theme(style, variant='nord'):
         background=style.colors.border,
         foreground=style.colors.fg,
         borderwidth=0,
-        font=('Segoe UI', 9) if platform.system() == 'Windows' else 
-            ('SF Pro Text', 11) if platform.system() == 'Darwin' else 
-            ('DejaVu Sans', 9),
+        font=ui_font(9, 11, 9),
     )
     style.map('TNotebook.Tab',
         background=[('selected', style.colors.primary)],
@@ -488,12 +482,7 @@ def _configure_widget_styles(style, dark_mode):
     padding_small = {'padding': 3}
     
     # Platform-specific font settings
-    if platform.system() == 'Windows':
-        default_font = ('Segoe UI', 9)
-    elif platform.system() == 'Darwin':  # macOS
-        default_font = ('SF Pro Text', 12)
-    else:  # Linux and others
-        default_font = ('DejaVu Sans', 10)
+    default_font = ui_font(9, 12, 10)
     
     # Configure button styles
     style.configure('TButton', **padding)
@@ -576,7 +565,7 @@ def _apply_cross_platform_fixes(style, dark_mode):
         common_styles['TNotebook.Tab']['padding'] = [12, 6]
         
     elif system == 'linux':
-        font = ('Ubuntu', 10) if 'ubuntu' in platform.version().lower() else ('DejaVu Sans', 10)
+        font = ui_font(9, 12, 10)
         common_styles['TNotebook.Tab']['padding'] = [8, 4]
     else:
         font = ('TkDefaultFont', 10)

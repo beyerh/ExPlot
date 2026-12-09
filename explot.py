@@ -1,6 +1,6 @@
 # ExPlot - Data visualization tool for Excel files
 
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 # =====================================================================
 
 import tkinter as tk
@@ -31,7 +31,6 @@ import copy
 from scipy import stats
 import sys
 import tempfile
-import pingouin as pg
 import scikit_posthocs as sp
 import math
 from scipy.optimize import curve_fit
@@ -46,6 +45,7 @@ from explot_stats import (
     POSTHOC_OPTIONS, GROUPED_OPTIONS, GROUPED_SEPARATE_HOLM, GROUPED_SEPARATE_RAW, NO_SUBJECT,
 )
 import explot_fitting as fitting
+from explot_io import read_delimited
 from explot_ui import (
     UI_SCALE_OPTIONS, DATA_FILE_EXTENSIONS, PROJECT_FILE_EXTENSIONS, config_dir,
     apply_ui_scaling, enable_file_drop, drop_events_reach_app,
@@ -73,6 +73,23 @@ sys.modules['dask.array.compat'] = None
 
 
 # DEFAULT_COLORS and DEFAULT_PALETTES are imported from explot_palette
+
+def _canonical_model(info):
+    """Comparable form of a fitting model definition (tuples vs. JSON lists ignored)."""
+    try:
+        return json.dumps(info, sort_keys=True, default=list)
+    except (TypeError, ValueError):
+        return repr(info)
+
+
+def _sorted_levels(series):
+    """Unique non-missing values in drawing order: numerically when all are numbers, else as text."""
+    levels = list(pd.unique(series.dropna()))
+    numeric = pd.to_numeric(pd.Series(levels, dtype=object), errors='coerce')
+    if len(levels) and numeric.notna().all():
+        return [lv for _, lv in sorted(zip(numeric.tolist(), levels), key=lambda t: t[0])]
+    return sorted(levels, key=str)
+
 
 class ExPlotApp:
     def optimize_legend_layout(self, ax, handles, labels, fontsize=10, max_fraction=0.8, min_ncol=1, max_ncol=None):
@@ -745,7 +762,7 @@ class ExPlotApp:
                         self.place_legend(ax, handles, labels)
             else:
                 c = palette[0]
-                x_sorted = sorted(df_plot[x_col].unique(), key=str)
+                x_sorted = _sorted_levels(df_plot[x_col])
                 y_means = [df_plot[df_plot[x_col] == x][value_col].mean() for x in x_sorted]
                 if precomputed_error and melted_error_col and melted_error_col in df_plot.columns:
                     y_errors = [df_plot[df_plot[x_col] == x][melted_error_col].iloc[0] if len(df_plot[df_plot[x_col] == x]) > 0 else 0
@@ -756,9 +773,13 @@ class ExPlotApp:
                                 for x in x_sorted]
                     y_errors = [0 if v is None or (isinstance(v, float) and np.isnan(v)) else v for v in y_errors]
                 else:
-                    y_errors = [df_plot[df_plot[x_col] == x][value_col].std(ddof=1) if self.errorbar_type_var.get() == 'SD' else
-                                df_plot[df_plot[x_col] == x][value_col].std(ddof=1) / np.sqrt(len(df_plot[df_plot[x_col] == x]))
-                                for x in x_sorted]
+                    # SD / SEM over the non-missing values only (wide data melts to NaN for unequal replicates)
+                    use_sem = self.errorbar_type_var.get() == 'SEM'
+                    y_errors = []
+                    for x in x_sorted:
+                        vals = pd.to_numeric(df_plot.loc[df_plot[x_col] == x, value_col], errors='coerce').dropna()
+                        sd = vals.std(ddof=1) if len(vals) > 1 else 0.0
+                        y_errors.append(sd / np.sqrt(len(vals)) if use_sem and len(vals) > 1 else sd)
 
                 x_sorted_numeric = pd.to_numeric(x_sorted, errors='coerce')
                 y_means_numeric = pd.to_numeric(y_means, errors='coerce')
@@ -846,7 +867,7 @@ class ExPlotApp:
                 ax.scatter(x_draw, df_plot[value_col], marker=marker_symbol, s=marker_size**2, color=c,
                            edgecolors=edge, facecolors=face, linewidth=linewidth)
                 if draw_band:
-                    x_sorted = sorted(df_plot[x_col].unique(), key=str)
+                    x_sorted = _sorted_levels(df_plot[x_col])
                     min_vals = [df_plot[df_plot[x_col] == x][value_col].min() for x in x_sorted]
                     max_vals = [df_plot[df_plot[x_col] == x][value_col].max() for x in x_sorted]
                     x_sorted_numeric = pd.to_numeric(x_sorted, errors='coerce')
@@ -854,7 +875,7 @@ class ExPlotApp:
                     max_vals_numeric = pd.to_numeric(max_vals, errors='coerce')
                     ax.fill_between(x_sorted_numeric, min_vals_numeric, max_vals_numeric, color=c, alpha=0.18, zorder=1)
                 if connect:
-                    x_sorted = sorted(df_plot[x_col].unique(), key=str)
+                    x_sorted = _sorted_levels(df_plot[x_col])
                     means = [df_plot[df_plot[x_col] == x][value_col].mean() for x in x_sorted]
                     x_sorted_numeric = pd.to_numeric(x_sorted, errors='coerce')
                     means_numeric = pd.to_numeric(means, errors='coerce')
@@ -888,12 +909,12 @@ class ExPlotApp:
         lines.append(f"  R² = {res.r_squared:.4f}   Sy.x = {res.sy_x:.4g}   DF = {res.dof}\n")
         for note in res.notes:
             lines.append(f"  ⚠ {note}\n")
-        for line in model_info.get("formula", "").split('\n'):
-            if line.strip().startswith('y ='):
-                eq = line.strip()
-                for i, name in enumerate(res.param_names):
-                    eq = re.sub(rf'\b{re.escape(name)}\b', f"{res.popt[i]:.4g}", eq)
-                lines.append(f"  {eq}\n")
+        rhs = fitting.formula_rhs(model_info.get("formula", ""))
+        if rhs:
+            eq = rhs
+            for i, name in enumerate(res.param_names):
+                eq = re.sub(rf'(?<![\w.]){re.escape(name)}(?!\w)', f"({res.popt[i]:.4g})" if res.popt[i] < 0 else f"{res.popt[i]:.4g}", eq)
+            lines.append(f"  y = {eq}\n")
         lines.append("\n")
         return "".join(lines)
 
@@ -915,9 +936,10 @@ class ExPlotApp:
                 raise ValueError("The model formula could not be parsed.")
             entries, fixed = self._fit_param_state()
 
-            grouped = bool(hue_col and hue_col in df_plot.columns and len(df_plot[hue_col].unique()) > 1)
+            grouped = bool(hue_col and hue_col in df_plot.columns and df_plot[hue_col].dropna().nunique() > 1)
             if grouped:
-                group_names = df_plot[hue_col].unique()
+                # same group order as the plotted points (_plot_xy_base), so colours match
+                group_names = list(df_plot[hue_col].dropna().unique())
                 if palette is not None and len(palette) == len(group_names):
                     palette_full = palette
                 else:
@@ -952,7 +974,11 @@ class ExPlotApp:
                     fit_color = group_color
                 else:
                     fit_color = 'red'
-                x_smooth = np.linspace(x.min(), x.max(), 1000)
+                if self.xlogscale_var.get() and x.min() > 0 and x.max() > x.min():
+                    # Evenly spaced on the log axis, so low doses are not drawn as a straight segment
+                    x_smooth = np.geomspace(x.min(), x.max(), 1000)
+                else:
+                    x_smooth = np.linspace(x.min(), x.max(), 1000)
                 with np.errstate(all='ignore'):
                     y_smooth = np.broadcast_to(np.asarray(model_func(x_smooth, *res.popt), dtype=float), x_smooth.shape)
                 ok = np.isfinite(y_smooth)
@@ -1125,6 +1151,7 @@ class ExPlotApp:
         self.default_settings_file = str(self.config_dir / "default_settings.json")
         self.theme_settings_file = str(self.config_dir / "theme_settings.json")
         self.models_file = str(self.config_dir / "fitting_models.json")
+        self.session_only_models = set()  # models loaded from a project for this session only
         self.temp_pdf = str(Path(tempfile.gettempdir()) / "explot_temp_plot.pdf")
         self.xaxis_renames = {}
         self.xaxis_order = []
@@ -1294,12 +1321,12 @@ class ExPlotApp:
             "Gompertz Growth": {
                 "parameters": [("A", 1.0), ("b", 1.0), ("k", 0.1)],
                 "formula": "# Gompertz growth model (tumor growth)\ny = A * exp(-b * exp(-k * x))",
-                "description": "Modified growth model with asymmetric S-shape (steeper initial phase). Standard model for tumor growth dynamics. Also used for cell population growth, mortality modeling, and market penetration of technologies."
+                "description": "Asymmetric S-shaped growth curve: A is the upper plateau, b sets the starting level (y(0) = A·exp(-b)) and k the growth rate. Unlike the symmetric logistic curve, its inflection point lies at A/e (about 37% of the plateau), so growth slows down earlier and approaches the plateau more gradually. Standard for tumor growth and bacterial growth curves."
             },
             "Four-Parameter Logistic": {
                 "parameters": [("A", 0.0), ("B", 1.0), ("C", 0.5), ("D", 1.0)],
                 "formula": "# 4PL model for dose-response, ELISA\ny = D + (A - D) / (1 + (x / C)**B)",
-                "description": "Standard model for symmetric sigmoidal dose-response curves. A is the minimum asymptote, D is the maximum, C is the inflection point (EC50/IC50), and B is the slope. Widely used in ELISA assays, pharmacology, and immunology."
+                "description": "Standard model for symmetric sigmoidal dose-response curves (x = concentration, not log). With a positive slope B, A is the response at zero dose and D the response at infinite dose (for an inhibition curve A is the top and D the bottom). C is the inflection point (EC50/IC50) and B the slope factor. Widely used for ELISA standard curves, pharmacology and immunology."
             },
             "Five-Parameter Logistic": {
                 "parameters": [("A", 0.0), ("B", 1.0), ("C", 0.5), ("D", 1.0), ("E", 1.0)],
@@ -1307,9 +1334,9 @@ class ExPlotApp:
                 "description": "Extension of 4PL allowing for asymmetric sigmoidal curves. The additional parameter E controls asymmetry. More accurate for many biological responses where the lower and upper plateaus are approached at different rates."
             },
             "Biphasic Dose Response": {
-                "parameters": [("ymin", 0.0), ("ymax1", 0.5), ("ymax2", 1.0), ("logEC50_1", 0.5), ("logEC50_2", 2.0), ("nH1", 1.0), ("nH2", 1.0)],
-                "formula": "# biphasic dose response model\ny = ymin + (ymax1 - ymin) / (1 + 10**((logEC50_1 - log10(x)) * nH1)) + (ymax2 - ymin) / (1 + 10**((logEC50_2 - log10(x)) * nH2))",
-                "description": "Models complex dose-response relationships with two distinct phases or peaks. Used for receptor systems with multiple binding sites or when a compound has dual effects. Common in pharmacology when drugs affect multiple receptor populations."
+                "parameters": [("bottom", 0.0), ("top", 1.0), ("frac", 0.5), ("logEC50_1", 0.0), ("logEC50_2", 2.0), ("nH1", 1.0), ("nH2", 1.0)],
+                "formula": "# biphasic dose response (two sites, GraphPad Prism form)\ny = bottom + (top - bottom) * frac / (1 + 10**((logEC50_1 - log10(x)) * nH1)) + (top - bottom) * (1 - frac) / (1 + 10**((logEC50_2 - log10(x)) * nH2))",
+                "description": "Dose-response through two receptor populations or binding sites with different potencies (x = concentration). bottom and top are the plateaus, frac is the fraction of the total response produced by the more potent site (0 to 1), logEC50_1 and logEC50_2 are the log10 EC50 values of the two phases and nH1, nH2 their Hill slopes. Use it when a single sigmoid clearly misses a shoulder; it needs many concentrations spanning both phases."
             },
             
             # Binding/kinetics models
@@ -1326,34 +1353,34 @@ class ExPlotApp:
             "Competitive Inhibition": {
                 "parameters": [("Vmax", 100.0), ("Km", 10.0), ("Ki", 50.0), ("I", 1.0)],
                 "formula": "# competitive enzyme inhibition model\ny = Vmax * x / (Km * (1 + I/Ki) + x)",
-                "description": "Models enzyme inhibition where inhibitor (I) competes with substrate for the active site. Ki is the inhibition constant. The apparent Km increases with inhibitor concentration while Vmax remains unchanged. Common in drug development and biochemistry."
+                "description": "Substrate-velocity curve (x = substrate concentration) in the presence of a competitive inhibitor at concentration I. The apparent Km rises to Km(1 + I/Ki) while Vmax is unchanged. Enter the inhibitor concentration as I and FIX it. From one curve only the apparent Km is defined, so also fix Km at the value from a no-inhibitor fit to estimate Ki (or fit curves at several inhibitor concentrations)."
             },
             "Non-competitive Inhibition": {
                 "parameters": [("Vmax", 100.0), ("Km", 10.0), ("Ki", 50.0), ("I", 1.0)],
                 "formula": "# non-competitive enzyme inhibition model\ny = Vmax * x / ((Km + x) * (1 + I/Ki))",
-                "description": "Models enzyme inhibition where inhibitor binds to enzyme at a site distinct from substrate. Decreases apparent Vmax while Km remains constant. Used in enzyme studies where inhibitors alter enzyme activity without affecting substrate binding."
+                "description": "Substrate-velocity curve (x = substrate concentration) with a non-competitive inhibitor at concentration I: the apparent Vmax falls to Vmax/(1 + I/Ki) while Km is unchanged. Enter the inhibitor concentration as I and FIX it. From one curve only the apparent Vmax is defined, so also fix Vmax at the value from a no-inhibitor fit to estimate Ki."
             },
             
             # Specialized dose-response models
-            "Hormesis (U-shaped)": {
-                "parameters": [("ymin", 1.0), ("ymax", 0.2), ("EC50", 100.0), ("slope", 2.0), ("stim", 0.3), ("stimEC50", 1.0)],
-                "formula": "# Hormesis model for U-shaped dose-response curve\ny = ymin + (ymax - ymin) / (1 + (x/EC50)**slope) + stim / (1 + (stimEC50/x)**slope)",
-                "description": "Models U-shaped or J-shaped dose-response relationships where low doses cause stimulation (hormesis) before inhibition at higher doses. Common in toxicology and environmental science where compounds can have opposite effects at different concentrations."
+            "Hormesis (Brain-Cousens)": {
+                "parameters": [("slope", 1.0), ("bottom", 0.0), ("top", 1.0), ("ED", 10.0), ("f", 0.1)],
+                "formula": "# Brain-Cousens hormesis model (log-logistic with low-dose stimulation)\ny = bottom + (top - bottom + f * x) / (1 + exp(slope * (log(x) - log(ED))))",
+                "description": "Dose-response with stimulation at low doses followed by inhibition at higher doses (hormesis), as used in toxicology and herbicide/ecotoxicology studies (Brain & Cousens 1989; drc model BC.5). top is the response of the untreated control (x = 0), bottom the response at very high doses, slope the steepness of the decline, ED a location parameter (not the ED50 when f > 0) and f the size of the low-dose stimulation; f = 0 gives an ordinary log-logistic curve, f > 0 indicates hormesis."
             },
             "EC50 with Variable Slope": {
                 "parameters": [("bottom", 0.0), ("top", 1.0), ("EC50", 10.0), ("hillSlope", 1.0)],
                 "formula": "# Variable slope EC50 model\ny = bottom + (top - bottom) / (1 + 10**((log10(EC50) - log10(x)) * hillSlope))",
                 "description": "Standard dose-response model used to determine EC50/IC50 with variable slope. HillSlope controls steepness (efficacy) while EC50 represents potency. Preferred model for receptor-ligand interactions in pharmacology and drug discovery where slope is not assumed to be 1."
             },
-            "Combination Index": {
-                "parameters": [("EC50_A", 10.0), ("EC50_B", 20.0), ("h_A", 1.0), ("h_B", 1.0), ("alpha", 1.0), ("A_conc", 5.0), ("max_effect", 100.0)],
-                "formula": "# Combination index model for drug interactions\ny = max_effect * (A_conc / EC50_A)**h_A / (1 + (A_conc / EC50_A)**h_A + (x / EC50_B)**h_B + alpha * (A_conc / EC50_A)**h_A * (x / EC50_B)**h_B)",
-                "description": "Models interactions between two drugs, where one drug is at fixed concentration (A_conc) and the other varies (x). The alpha parameter indicates synergy (α<1), additivity (α=1), or antagonism (α>1). Essential for combination therapy design in oncology and infectious disease treatment."
+            "Drug Interaction (Greco)": {
+                "parameters": [("E0", 0.0), ("Emax", 100.0), ("EC50_A", 10.0), ("EC50_B", 20.0), ("alpha", 0.0), ("A_conc", 5.0)],
+                "formula": "# Greco/Loewe response surface (Hill slopes 1); x = concentration of drug B at fixed A_conc\ny = E0 + (Emax - E0) * (A_conc / EC50_A + x / EC50_B + alpha * A_conc * x / (EC50_A * EC50_B)) / (1 + A_conc / EC50_A + x / EC50_B + alpha * A_conc * x / (EC50_A * EC50_B))",
+                "description": "Concentration-response of drug B (x) in the presence of a fixed concentration of drug A, using the Greco universal response surface with Hill slopes of 1 (Greco et al. 1995). alpha = 0 means Loewe additivity, alpha > 0 synergy and alpha < 0 antagonism. Enter and FIX A_conc, and fix EC50_A and EC50_B at the values from single-drug fits; then fit alpha (and E0/Emax). One curve alone cannot separate alpha from the EC50s."
             },
             "Isobologram": {
-                "parameters": [("EC50_A", 10.0), ("EC50_B", 20.0), ("alpha", 1.0), ("effect_level", 0.5)],
-                "formula": "# Isobologram equation for drug combinations\ny = EC50_B * (1 - x/EC50_A) / (1 - alpha * x/EC50_A)",
-                "description": "Represents the concentrations of two drugs needed to achieve a specific effect level (e.g., 50% inhibition). The curve shape indicates synergy (concave), additivity (linear), or antagonism (convex). Used to design optimal drug combination strategies in pharmacology."
+                "parameters": [("EC50_A", 10.0), ("EC50_B", 20.0), ("alpha", 0.0)],
+                "formula": "# Isobole of the Greco/Loewe interaction model; x = concentration of A, y = concentration of B\ny = EC50_B * (1 - x / EC50_A) / (1 + alpha * x / EC50_A)",
+                "description": "Isobole: the combinations of drug A (x) and drug B (y) that together give the same effect level (e.g. 50%). EC50_A and EC50_B are the concentrations of each drug alone that give this effect. alpha is the interaction parameter: alpha = 0 is a straight line (Loewe additivity), alpha > 0 bows toward the origin (synergy) and alpha < 0 bows outward (antagonism). Data: the measured equi-effective concentration pairs, including the single-drug values on the axes."
             },
             
             # Survival/time-to-event models
@@ -1370,7 +1397,7 @@ class ExPlotApp:
             "Log-logistic Survival": {
                 "parameters": [("alpha", 10.0), ("beta", 2.0)],
                 "formula": "# Log-logistic survival function\ny = 1 / (1 + (x/alpha)**beta)",
-                "description": "Models survival with non-monotonic hazard rates (initially increasing, then decreasing). Used for event times that first become more likely then less likely over time. Common in pharmacokinetics and for modeling time-to-progression in diseases with initial crisis followed by stabilization."
+                "description": "Survival fraction over time (y between 0 and 1). alpha is the median survival time and beta the shape: for beta > 1 the hazard first rises and then falls (unimodal), for beta <= 1 it only decreases. Used for time-to-event data whose risk peaks and then declines. Fitting a curve to a survival plot gives a descriptive summary; use Kaplan-Meier and Cox/parametric survival regression for inference."
             },
             "Gompertz-Makeham": {
                 "parameters": [("a", 0.01), ("b", 0.1), ("c", 0.001)],
@@ -1413,6 +1440,11 @@ class ExPlotApp:
                 "formula": "# a single exponential function\ny = A0 + A1 * exp(-k1 * x)",
                 "description": "Models processes with one characteristic decay/growth rate. A0 is baseline, A1 is amplitude, and k1 is rate constant. Used for simple radioactive decay, material cooling, drug clearance, and first-order chemical reactions."
             },
+            "Base-10 Exponential Decay": {
+                "parameters": [("A0", 0.0), ("A1", 1.0)],
+                "formula": "# base-10 exponential decay\ny = A0 + A1 * 10**(-x)",
+                "description": "Decay by a factor of 10 per unit of x towards the baseline A0; A1 is the amplitude (y = A0 + A1 at x = 0). The rate is fixed at one decade per unit x, so the model is linear in A0 and A1 and the fit is always unique. Use it when x is on a log10 scale of a quantity that the response follows in direct proportion, e.g. x = pH with y following the H+ concentration, or x = log10 dilution step. For a decay whose rate must be estimated, use Single Exponential."
+            },
             "Double Exponential": {
                 "parameters": [("A0", 1.0), ("A1", -1.0), ("k1", 1.0), ("A2", 1.0), ("k2", 5.0)],
                 "formula": "# a double exponential function\ny = A0 + A1 * exp(-k1 * x) + A2 * exp(-k2 * x)",
@@ -1432,6 +1464,14 @@ class ExPlotApp:
         if not self.fitting_models:
             self.fitting_models = self.default_fitting_models.copy()
             self.save_fitting_models()
+        else:
+            # Apply corrections of built-in models to unedited saved copies and add new built-ins
+            self.fitting_models, model_changes = fitting.upgrade_models(
+                self.fitting_models, self.default_fitting_models, self._load_seen_default_models())
+            if model_changes:
+                print("Fitting models updated: " + "; ".join(model_changes))
+                self.save_fitting_models()
+        self._save_seen_default_models()
         
         self.load_custom_colors_palettes()
         
@@ -1678,10 +1718,9 @@ class ExPlotApp:
             if lower_path.endswith('.csv') or lower_path.endswith('.tsv') or lower_path.endswith('.txt'):
                 # Handle CSV/TSV files. Let pandas infer dtypes so numeric
                 # columns are not loaded as strings (which would break plotting).
-                if lower_path.endswith('.tsv') or lower_path.endswith('.txt'):
-                    self.df = pd.read_csv(file_path, sep='\t')
-                else:
-                    self.df = pd.read_csv(file_path)
+                # Separator, encoding and decimal comma are detected (European/instrument exports)
+                self.df, read_info = read_delimited(file_path)
+                print(f"Read {os.path.basename(file_path)}: {read_info}")
                 # Create a single sheet name for delimited text files
                 self.sheet_options = ['Sheet1']
                 if hasattr(self, 'sheet_dropdown'):
@@ -2472,10 +2511,10 @@ class ExPlotApp:
             scipy_version = "Not available"
             
         try:
-            import pingouin as pg
-            pingouin_version = pg.__version__
-        except:
-            pingouin_version = "Not available"
+            import statsmodels
+            statsmodels_version = statsmodels.__version__
+        except Exception:
+            statsmodels_version = "Not available"
             
         try:
             import scikit_posthocs as sp
@@ -2492,7 +2531,7 @@ class ExPlotApp:
         plotting_text.insert(tk.END, "   Purpose: Core plotting library providing comprehensive visualization capabilities\n\n")
         
         plotting_text.insert(tk.END, f"2. Seaborn (version {seaborn_version})\n")
-        plotting_text.insert(tk.END, "   Essential functions: color_palette\n")
+        plotting_text.insert(tk.END, "   Essential functions: barplot, boxplot, violinplot, stripplot, color_palette\n")
         plotting_text.insert(tk.END, "   Purpose: High-level interface for creating statistical graphics with enhanced aesthetics\n\n")
         
         plotting_text.insert(tk.END, f"3. Pandas (version {pandas_version})\n")
@@ -2507,20 +2546,24 @@ class ExPlotApp:
         stats_text.insert(tk.END, "Packages for Statistical Analysis:\n\n")
         
         stats_text.insert(tk.END, f"1. SciPy (version {scipy_version})\n")
-        stats_text.insert(tk.END, "   Essential functions: stats.ttest_ind, stats.ttest_rel, stats.f_oneway\n")
-        stats_text.insert(tk.END, "   Purpose: Provides statistical functions for t-tests, ANOVA, and other statistical tests\n\n")
+        stats_text.insert(tk.END, "   Functions: stats.ttest_ind, ttest_rel, mannwhitneyu, wilcoxon, f_oneway, kruskal, "
+                                  "friedmanchisquare, tukey_hsd, studentized_range, levene\n")
+        stats_text.insert(tk.END, "   Purpose: t-tests (Student, Welch, paired), Mann-Whitney, Wilcoxon, one-way ANOVA, "
+                                  "Kruskal-Wallis, Friedman, Tukey's HSD, Games-Howell (studentized range), "
+                                  "Brown-Forsythe test\n\n")
         
-        stats_text.insert(tk.END, f"2. Pingouin (version {pingouin_version})\n")
-        stats_text.insert(tk.END, "   Essential functions: welch_anova, pairwise_tests, rm_anova\n")
-        stats_text.insert(tk.END, "   Purpose: Advanced statistical analyses including Welch's ANOVA and repeated measures ANOVA\n\n")
+        stats_text.insert(tk.END, f"2. Scikit-posthocs (version {scikit_posthocs_version})\n")
+        stats_text.insert(tk.END, "   Functions: posthoc_tamhane, posthoc_scheffe, posthoc_dunn, posthoc_conover, "
+                                  "posthoc_conover_friedman, posthoc_nemenyi, posthoc_nemenyi_friedman\n")
+        stats_text.insert(tk.END, "   Purpose: Tamhane's T2, Scheffé, Dunn's (Bonferroni), Conover (Holm) and Nemenyi post-hoc tests\n\n")
         
-        stats_text.insert(tk.END, f"3. Scikit-posthocs (version {scikit_posthocs_version})\n")
-        stats_text.insert(tk.END, "   Essential functions: posthoc_tukey, posthoc_tamhane, posthoc_games_howell, posthoc_dunn\n")
-        stats_text.insert(tk.END, "   Purpose: Post-hoc tests following ANOVA (Tukey's HSD, Tamhane's T2, Games-Howell, Dunn's test)\n\n")
+        stats_text.insert(tk.END, f"3. statsmodels (version {statsmodels_version})\n")
+        stats_text.insert(tk.END, "   Functions: formula.api.ols, stats.anova.anova_lm (Type III)\n")
+        stats_text.insert(tk.END, "   Purpose: Two-way ANOVA\n\n")
         
-        stats_text.insert(tk.END, f"4. NumPy (version {numpy_version})\n")
-        stats_text.insert(tk.END, "   Essential functions: array, mean, std, nan_to_num\n")
-        stats_text.insert(tk.END, "   Purpose: Numerical operations and array handling for statistical computations\n\n")
+        stats_text.insert(tk.END, f"4. ExPlot (version {self.version}), module explot_stats\n")
+        stats_text.insert(tk.END, "   Implemented directly (validated against R): Welch's ANOVA, repeated-measures one-way ANOVA "
+                                  "with Greenhouse-Geisser correction, Games-Howell, Holm-Šídák and Šídák adjustments\n\n")
         
         stats_text.configure(state='disabled')  # Make read-only
         
@@ -2530,12 +2573,16 @@ class ExPlotApp:
         fitting_text.insert(tk.END, "Packages for Curve Fitting and Modeling:\n\n")
         
         fitting_text.insert(tk.END, f"1. SciPy (version {scipy_version})\n")
-        fitting_text.insert(tk.END, "   Essential functions: optimize.curve_fit\n")
-        fitting_text.insert(tk.END, "   Purpose: Non-linear least squares fitting for custom model functions\n\n")
+        fitting_text.insert(tk.END, "   Functions: optimize.curve_fit (Levenberg-Marquardt), stats.t\n")
+        fitting_text.insert(tk.END, "   Purpose: Unweighted non-linear least-squares fitting; t multipliers for confidence intervals\n\n")
         
-        fitting_text.insert(tk.END, f"2. NumPy (version {numpy_version})\n")
-        fitting_text.insert(tk.END, "   Essential functions: polyfit, poly1d\n")
-        fitting_text.insert(tk.END, "   Purpose: Polynomial fitting and evaluation\n\n")
+        fitting_text.insert(tk.END, f"2. ExPlot (version {self.version}), module explot_fitting\n")
+        fitting_text.insert(tk.END, "   Purpose: Starting values, confidence and prediction bands (delta method with the "
+                                    "full parameter covariance and a t multiplier), fit diagnostics\n\n")
+        
+        fitting_text.insert(tk.END, f"3. NumPy (version {numpy_version})\n")
+        fitting_text.insert(tk.END, "   Functions: polyfit\n")
+        fitting_text.insert(tk.END, "   Purpose: Starting values for the fit\n\n")
         
         fitting_text.configure(state='disabled')  # Make read-only
         
@@ -2551,7 +2598,7 @@ class ExPlotApp:
         def copy_to_clipboard():
             package_info = f"\"ExPlot\" (version {self.version}) was used for data visualization and statistical analysis. "
             package_info += f"It utilizes the following Python packages: matplotlib {matplotlib_version}, seaborn {seaborn_version}, "
-            package_info += f"pandas {pandas_version}, numpy {numpy_version}, scipy {scipy_version}, pingouin {pingouin_version}, "
+            package_info += f"pandas {pandas_version}, numpy {numpy_version}, scipy {scipy_version}, statsmodels {statsmodels_version}, "
             package_info += f"and scikit-posthocs {scikit_posthocs_version}.\n"
             
             # Copy to clipboard
@@ -3397,7 +3444,7 @@ class ExPlotApp:
         """Load theme settings from JSON file."""
         if os.path.exists(self.theme_settings_file):
             try:
-                with open(self.theme_settings_file, 'r') as f:
+                with open(self.theme_settings_file, 'r', encoding='utf-8') as f:
                     return json.load(f)
             except (json.JSONDecodeError, IOError) as e:
                 print(f"Warning: Could not load theme settings: {e}")
@@ -3406,7 +3453,7 @@ class ExPlotApp:
     def _save_theme_settings(self, theme_name, dark_mode):
         """Save theme settings to JSON file."""
         try:
-            with open(self.theme_settings_file, 'w') as f:
+            with open(self.theme_settings_file, 'w', encoding='utf-8') as f:
                 json.dump({
                     'theme_name': theme_name,
                     'dark_mode': dark_mode,
@@ -3521,7 +3568,7 @@ class ExPlotApp:
         # Check if user preferences file exists
         if os.path.exists(self.default_settings_file):
             try:
-                with open(self.default_settings_file, 'r') as f:
+                with open(self.default_settings_file, 'r', encoding='utf-8') as f:
                     user_prefs = json.load(f)
                 # Update default_preferences with user's saved preferences
                 default_preferences.update(user_prefs)
@@ -4058,7 +4105,7 @@ class ExPlotApp:
             os.makedirs(os.path.dirname(self.default_settings_file), exist_ok=True)
             
             # Save preferences
-            with open(self.default_settings_file, 'w') as f:
+            with open(self.default_settings_file, 'w', encoding='utf-8') as f:
                 json.dump(preferences, f, indent=2)
                 
             # Apply preferences to application variables
@@ -5409,7 +5456,7 @@ class ExPlotApp:
             }
             
             # Save to JSON file
-            with open(file_path, 'w') as f:
+            with open(file_path, 'w', encoding='utf-8') as f:
                 json.dump(settings, f, indent=2)
                 
             messagebox.showinfo("Success", f"Project saved to {file_path}")
@@ -6038,10 +6085,37 @@ class ExPlotApp:
                     # Get the saved models
                     saved_models = xy_settings['fitting_models']
                     
-                    # Merge saved models with current models (prioritize saved models for existing names)
-                    # This ensures newly added models remain available
+                    # Merge without overwriting the user's own models: a model the project
+                    # uses whose definition differs from the local one of the same name is
+                    # added as "<name> (from project)" for this session, so the project's
+                    # fit is reproduced exactly and the local library stays unchanged.
+                    selected = xy_settings.get('fitting_model')
+                    added_new = False
                     for model_name, model_info in saved_models.items():
-                        self.fitting_models[model_name] = model_info
+                        if not isinstance(model_info, dict):
+                            continue
+                        if model_name not in self.fitting_models:
+                            try:
+                                fitting.build_model_function(model_info.get("formula", ""),
+                                                             [p[0] for p in model_info.get("parameters", [])])
+                            except Exception as e:
+                                print(f"Skipped model '{model_name}' from project: {e}")
+                                continue
+                            self.fitting_models[model_name] = model_info
+                            added_new = True
+                        elif (model_name == selected
+                              and _canonical_model(self.fitting_models[model_name]) != _canonical_model(model_info)):
+                            alias = f"{model_name} (from project)"
+                            n = 2
+                            while alias in self.fitting_models and \
+                                    _canonical_model(self.fitting_models[alias]) != _canonical_model(model_info):
+                                alias = f"{model_name} (from project {n})"
+                                n += 1
+                            self.fitting_models[alias] = model_info
+                            self.session_only_models.add(alias)
+                            xy_settings = dict(xy_settings, fitting_model=alias)
+                    if added_new:
+                        self.save_fitting_models()
                     
                     # Update the dropdown with all available models
                     if hasattr(self, 'model_dropdown'):
@@ -6095,7 +6169,7 @@ class ExPlotApp:
                 return  # User cancelled
                 
             # Load the settings from the file
-            with open(file_path, 'r') as f:
+            with open(file_path, 'r', encoding='utf-8') as f:
                 settings = json.load(f)
                 
             # Apply the settings to the current state
@@ -6207,7 +6281,7 @@ class ExPlotApp:
         
         # Save button
         save_btn = ttk.Button(right_frame, text="Save Model", 
-                           command=lambda: self.save_model(name_var, desc_text, param_text, formula_text, model_listbox, dialog))
+                           command=lambda: self.save_model(name_var, desc_text, param_text, formula_text, model_tree, dialog))
         save_btn.pack(fill=tk.X, padx=5, pady=5)
         
         # Function to update right panel when model is selected
@@ -6295,18 +6369,37 @@ class ExPlotApp:
                 self.update_model_parameters()
     
     def save_fitting_models(self):
-        """Save the fitting models to a JSON file"""
+        """Save the fitting models to a JSON file (models loaded only for a project session are left out)"""
+        session_only = getattr(self, 'session_only_models', set())
         try:
-            with open(self.models_file, 'w') as f:
-                json.dump(self.fitting_models, f, indent=2)
+            with open(self.models_file, 'w', encoding='utf-8') as f:
+                json.dump({k: v for k, v in self.fitting_models.items() if k not in session_only}, f, indent=2)
         except Exception as e:
             print(f"Error saving fitting models: {str(e)}")
     
+    def _models_meta_file(self):
+        return os.path.join(os.path.dirname(self.models_file), "fitting_models_meta.json")
+
+    def _load_seen_default_models(self):
+        """Names of the built-in models known at the last start (None if not recorded yet)."""
+        try:
+            with open(self._models_meta_file(), 'r', encoding='utf-8') as f:
+                return set(json.load(f).get("seen_defaults", []))
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def _save_seen_default_models(self):
+        try:
+            with open(self._models_meta_file(), 'w', encoding='utf-8') as f:
+                json.dump({"seen_defaults": sorted(self.default_fitting_models)}, f, indent=2)
+        except OSError as e:
+            print(f"Error saving fitting model metadata: {e}")
+
     def load_fitting_models(self):
         """Load fitting models from JSON file or return defaults if file doesn't exist"""
         try:
             if os.path.exists(self.models_file):
-                with open(self.models_file, 'r') as f:
+                with open(self.models_file, 'r', encoding='utf-8') as f:
                     return json.load(f)
             return {}
         except Exception as e:
@@ -6324,8 +6417,9 @@ class ExPlotApp:
             # Start with default models
             self.fitting_models = self.default_fitting_models.copy()
             
-            # Add back custom models
+            # Add back custom models, dropping unedited copies of retired built-in models
             self.fitting_models.update(custom_models)
+            self.fitting_models, _ = fitting.upgrade_models(self.fitting_models, self.default_fitting_models)
             
             # Save to file
             self.save_fitting_models()
@@ -6346,7 +6440,7 @@ class ExPlotApp:
             
             messagebox.showinfo("Success", "Default models have been restored while preserving custom models.")
     
-    def save_model(self, name_var, desc_text, param_text, formula_text, listbox, dialog):
+    def save_model(self, name_var, desc_text, param_text, formula_text, tree, dialog):
         """Save the current model details"""
         model_name = name_var.get().strip()
         if not model_name:
@@ -6376,22 +6470,31 @@ class ExPlotApp:
         if not formula:
             messagebox.showwarning("Invalid Formula", "Please enter a model formula.")
             return
+        try:
+            fitting.build_model_function(formula, [name for name, _ in parameters])
+        except ValueError as e:
+            messagebox.showwarning("Invalid Formula", f"The formula cannot be used: {e}")
+            return
             
-        # Check if this is a renamed model
+        # Check if this is a renamed model (selected item has a different name)
         old_name = None
-        selection = listbox.curselection()
+        selected_item = None
+        selection = tree.selection()
         if selection:
-            old_name = listbox.get(selection[0])
+            selected_item = selection[0]
+            old_name = tree.item(selected_item, 'text')
             
         if old_name and old_name != model_name:
-            # Handle renaming - remove old name
+            # Handle renaming - remove old name from the models dictionary
             self.fitting_models.pop(old_name, None)
-            listbox.delete(selection[0])
         
         # Get description
         description = desc_text.get(1.0, tk.END).strip()
         
-        # Save the model
+        # Save the model (explicitly saved models become part of the user's library)
+        self.session_only_models.discard(model_name)
+        if old_name:
+            self.session_only_models.discard(old_name)
         self.fitting_models[model_name] = {
             "parameters": parameters,
             "formula": formula,
@@ -6401,17 +6504,29 @@ class ExPlotApp:
         # Save to file
         self.save_fitting_models()
         
-        # Update the list and dropdown
-        if old_name and old_name != model_name:
-            listbox.insert(tk.END, model_name)
-        elif not old_name:  # New model
-            listbox.insert(tk.END, model_name)
+        # Update the tree: drop any other entry that already used this name
+        # (it was overwritten), then rename the selected entry or add a new one
+        for item in tree.get_children():
+            if item != selected_item and tree.item(item, 'text') == model_name:
+                tree.delete(item)
+        if selected_item is not None:
+            if old_name != model_name:
+                tree.item(selected_item, text=model_name, values=(model_name,))
+            target_item = selected_item
+        else:  # New model
+            target_item = tree.insert('', 'end', text=model_name, values=(model_name,))
+            tree.selection_set(target_item)
+            tree.focus(target_item)
+        tree.see(target_item)
             
         self.model_dropdown['values'] = sorted(list(self.fitting_models.keys()))
         
-        # If currently selected model was renamed, update the variable
-        if old_name and old_name == self.fitting_model_var.get():
+        # If the active model was renamed or edited, refresh the fitting panel
+        current = self.fitting_model_var.get()
+        if old_name and old_name != model_name and old_name == current:
             self.fitting_model_var.set(model_name)
+            self.update_model_parameters()
+        elif model_name == current:
             self.update_model_parameters()
             
         messagebox.showinfo("Model Saved", f"Model '{model_name}' has been saved.")
@@ -6419,50 +6534,9 @@ class ExPlotApp:
     def generate_model_function(self, model_name):
         """Generate a callable function based on the model formula"""
         model_info = self.fitting_models.get(model_name, {})
-        formula = model_info.get("formula", "")
-        
-        # Extract the actual formula line (assuming it starts with 'y =')
-        formula_lines = formula.split('\n')
-        formula_line = ""
-        for line in formula_lines:
-            if line.strip().startswith('y ='):
-                formula_line = line.strip()[4:].strip()  # Remove 'y = ' prefix
-                break
-        
-        if not formula_line:
-            return None
-        
-        # Get parameter names
         parameters = [p[0] for p in model_info.get("parameters", [])]
-        param_str = ", ".join(parameters)
-        
-        # Create a function that will be used for curve_fit
         try:
-            # Create the function definition
-            func_code = f"def model_func(x, {param_str}):\n    return {formula_line}"
-            
-            # Create a local namespace
-            namespace = {}
-            
-            # Add math functions to the namespace
-            import math
-            for name in dir(math):
-                if name.startswith('__'):
-                    continue
-                namespace[name] = getattr(math, name)
-                
-            # Add numpy functions
-            import numpy as np
-            for name in dir(np):
-                if name.startswith('__'):
-                    continue
-                namespace[name] = getattr(np, name)
-            
-            # Execute the function definition in the namespace
-            exec(func_code, namespace)
-            
-            # Return the function
-            return namespace['model_func']
+            return fitting.build_model_function(model_info.get("formula", ""), parameters)
         except Exception as e:
             print(f"Error generating model function: {e}")
             return None
@@ -6688,10 +6762,8 @@ class ExPlotApp:
                 # Load from file for normal sheets (Excel/CSV/TSV)
                 _src = getattr(self, 'excel_file', '') or ''
                 _src_lower = _src.lower()
-                if _src_lower.endswith('.csv'):
-                    self.df = pd.read_csv(_src)
-                elif _src_lower.endswith('.tsv') or _src_lower.endswith('.txt'):
-                    self.df = pd.read_csv(_src, sep='\t')
+                if _src_lower.endswith(('.csv', '.tsv', '.txt')):
+                    self.df, _ = read_delimited(_src)
                 else:
                     self.df = pd.read_excel(self.excel_file, sheet_name=selected_sheet, dtype=object)
                 # When loading a new sheet, create a raw copy and initialize modifications
