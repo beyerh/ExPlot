@@ -2,9 +2,11 @@
 
 macOS: Qt puts only its own private types on the pasteboard, which other apps ignore, so the data is
 written with the system's NSPasteboard through JavaScript for Automation (osascript, part of macOS),
-under the standard types com.adobe.pdf, public.svg-image and public.png.
+under the standard types com.adobe.pdf, public.svg-image and public.png, and also under the MIME names
+application/pdf and image/svg+xml: GTK apps such as Inkscape ask the pasteboard for those literally.
 Windows and Linux: Qt's clipboard; SVG goes under "image/svg+xml" (the name Office 365, Inkscape and
-LibreOffice read) with a PNG next to it for apps that only take images.  Windows Office's own vector
+LibreOffice read) and, on Linux, PDF under "application/pdf", with a PNG next to it for apps that only
+take images.  Windows Office's own vector
 format (EMF) cannot be written by matplotlib.
 """
 
@@ -35,11 +37,13 @@ elif sys.platform.startswith("win"):
 else:
     FORMATS = {
         "svg": ("SVG (vector)", "Inkscape, LibreOffice"),
+        "pdf": ("PDF (vector)", "Inkscape"),
         "png": ("PNG image", "any app"),
     }
 DEFAULT = next(iter(FORMATS))
 
-_UTI = {"pdf": "com.adobe.pdf", "svg": "public.svg-image", "png": "public.png"}
+_UTI = {"pdf": ("com.adobe.pdf", "application/pdf"), "svg": ("public.svg-image", "image/svg+xml"),
+        "png": ("public.png",)}
 
 _JXA = r"""
 ObjC.import('AppKit');
@@ -61,6 +65,27 @@ def render(fig, key, dpi=DPI):
     return buf.getvalue()
 
 
+def px_units(svg):
+    """The same SVG with its coordinate grid in CSS pixels (96 per inch) instead of points.  matplotlib
+    writes width="144pt" with viewBox "0 0 144 144"; apps that paste the viewBox as pixels (Inkscape)
+    then make it 3/4 of its size.  The stated width and height are kept, so other apps are unchanged."""
+    import re
+    text = svg.decode("utf-8")
+    m = re.search(r'<svg\b[^>]*>', text)
+    if not m:
+        return svg
+    tag = m.group(0)
+    vb = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', tag)
+    if not vb or not re.search(r'width="[\d.]+pt"', tag):
+        return svg
+    k = 96 / 72
+    w, h = (float(v) * k for v in vb.groups())
+    tag = tag.replace(vb.group(0), f'viewBox="0 0 {w:g} {h:g}"')
+    end = text.rfind("</svg>")
+    body = text[m.end():end]
+    return (text[:m.start()] + tag + f'\n<g transform="scale({k:.10g})">' + body + "</g>\n" + text[end:]).encode("utf-8")
+
+
 def _mac_copy(items):
     """items: [(uti, bytes)] on the general pasteboard, replacing what was there."""
     with tempfile.TemporaryDirectory() as d:
@@ -79,12 +104,20 @@ def _mac_copy(items):
 def copy(fig, key, dpi=DPI):
     """Put ``fig`` on the clipboard as ``key`` (pdf, svg or png; ``dpi`` for the PNG)."""
     data = render(fig, key, dpi)
+    if key == "svg":
+        data = px_units(data)
     if sys.platform == "darwin":
-        _mac_copy([(_UTI[key], data)])
+        _mac_copy([(uti, data) for uti in _UTI[key]])
         return
     mime = QMimeData()
-    if key == "svg":
+    if key == "png":
+        mime.setImageData(QImage.fromData(data, "PNG"))
+    elif sys.platform.startswith("win"):
         mime.setData("image/svg+xml", data)
-        data = render(fig, "png", dpi)         # for apps that only take images
-    mime.setImageData(QImage.fromData(data, "PNG"))
+        mime.setImageData(QImage.fromData(render(fig, "png", dpi), "PNG"))   # for apps that only take images
+    else:
+        # Linux: no image data next to the vector data.  Qt's Wayland clipboard answers every "image/..."
+        # request from the image when there is one, so "image/svg+xml" would come out as a BMP.
+        mime.setData("application/pdf" if key == "pdf" else "image/svg+xml", data)
+        mime.setData("image/png", render(fig, "png", dpi))
     QApplication.clipboard().setMimeData(mime)

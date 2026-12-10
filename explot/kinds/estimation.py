@@ -217,7 +217,35 @@ def draw(ax, df, spec):
               "says how large the", "difference plausibly is; an interval that excludes 0 roughly agrees with p < "
               f"{1 - level:.2g}. Random seed fixed, so results are reproducible."]
     lines += [f"Note: {n}" for n in notes]
-    return [str(g) for g in order], "\n".join(lines) + "\n"
+
+    from ..summary import Report, Summary, Table
+    ci = f"{spec.est_level:g}% CI"
+    sm = Summary(kicker=f"Estimation · {label} vs '{ctrl}'" + (f" · paired by '{pair}'" if pair else ""),
+                 chips=[(f"{ci}: BCa bootstrap ({n_boot})", "Bias-corrected and accelerated bootstrap interval"),
+                        (f"p: permutation test ({n_boot})", "Two-sided; " + ("sign flips of the pairs" if pair
+                                                                             else "label shuffles"))])
+    if len(results) == 1:
+        r0 = results[0]
+        excl = np.isfinite(r0["lo"]) and (r0["lo"] > 0 or r0["hi"] < 0)
+        sm.title = f"{label} {r0['effect']:.4g}"
+        sm.p = r0["p"] if np.isfinite(r0["p"]) else None
+        sm.stat = f"{ci} {r0['lo']:.4g} to {r0['hi']:.4g}" + ("  ·  excludes 0" if excl else "  ·  includes 0")
+    else:
+        n_ex = sum(1 for r_ in results if np.isfinite(r_["lo"]) and (r_["lo"] > 0 or r_["hi"] < 0))
+        sm.title = f"{n_ex} of {len(results)} intervals exclude 0"
+    sm.tables.append(Table(f"{label} vs '{ctrl}'", [("Comparison", "text"), (label, "num"), (ci, "text"),
+                                                    ("Permutation p", "p")] + ([("Pairs", "num")] if pair else []),
+                           [[f"{r_['group']} − {ctrl}", r_["effect"], f"{r_['lo']:.4g} to {r_['hi']:.4g}", r_["p"]]
+                            + ([len(r_["a"])] if pair else []) for r_ in results]))
+    sm.tables.append(Table("Descriptives", [("Group", "text"), ("n", "num"), ("Mean", "num"), ("SD", "num"),
+                                            ("Median", "num")],
+                           [[str(g), len(vals[g]), float(np.mean(vals[g])),
+                             float(np.std(vals[g], ddof=1)) if len(vals[g]) > 1 else None, float(np.median(vals[g]))]
+                            for g in order]))
+    sm.notes.append(("The interval says how large the difference plausibly is; an interval that excludes 0 roughly "
+                     f"agrees with p < {1 - level:.2g}. Random seed fixed, so results are reproducible.", "info"))
+    sm.notes += [(n, "info") for n in notes]
+    return [str(g) for g in order], Report("\n".join(lines) + "\n", sm)
 
 
 def _violin(ax, x, boots, color, scale=0.32, side=1):

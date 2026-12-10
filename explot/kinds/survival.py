@@ -202,6 +202,14 @@ def draw(ax, df, spec):
     # ---- statistics
     lines = [f"SURVIVAL ANALYSIS (Kaplan–Meier): time '{spec.x}'" +
              (f", event '{ev_col}' (1 = event, 0 = censored)" if ev_col else ", every time is an event"), ""]
+    from ..summary import Report, Summary, Table, verdict
+    alpha = float(spec.stats_settings.get("alpha_level", 0.05))
+    n_all = sum(c.n for c in curves)
+    sm = Summary(kicker=f"Kaplan–Meier · {len(curves)} group{'s' if len(curves) != 1 else ''} · N = {n_all}",
+                 title="Survival curve" + ("s" if len(curves) != 1 else ""))
+    sm.chips.append((f"Event: '{ev_col}' (1 = event, 0 = censored)" if ev_col else "Every time is an event",
+                     "Which rows are events and which are censored"))
+    med_rows = []
     rows = []
     for c in curves:
         m, mlo, mhi = c.median()
@@ -209,10 +217,23 @@ def draw(ax, df, spec):
         ci = f"{mlo:g} to {mhi:g}" if mlo is not None and mhi is not None else \
             (f"{mlo:g} to not reached" if mlo is not None else "n/a")
         rows.append([c.name, c.n, c.n_events, c.n - c.n_events, ms, ci])
+        med_rows.append([c.name, c.n, c.n_events, c.n - c.n_events, (ms, m if m is not None else float("inf")),
+                         (ci if ci != "n/a" else "", mlo)])
     lines += table(["Group", "n", "Events", "Censored", "Median survival", "95% CI"], rows) + [""]
+    sm.tables.append(Table("Median survival", [("Group", "text"), ("n", "num"), ("Events", "num"),
+                                               ("Censored", "num"), ("Median", "num"), ("95% CI", "text")], med_rows))
     test_note = ""
     if len(groups) > 1:
         chi2, df_, p, O, E, _ = compare(groups, spec.surv_test)
+        sm.kicker = f"{spec.surv_test} · {len(curves)} groups · N = {n_all}"
+        sm.title = verdict(p, alpha, "The survival curves differ")
+        sm.badge = stars(p, spec) if np.isfinite(p) else ""
+        sm.p = p if np.isfinite(p) else None
+        sm.stat = f"χ²({df_}) = {chi2:.3f}"
+        if spec.surv_test.startswith("Log"):
+            sm.tables.append(Table("Observed and expected events", [("Group", "text"), ("Observed", "num"),
+                                                                    ("Expected", "num")],
+                                   [[lab, float(o), float(e)] for lab, o, e in zip(labels, O, E)]))
         lines.append(f"{spec.surv_test}: χ² = {chi2:.3f}, df = {df_}, p = {_p(p)}  {stars(p, spec)}")
         if spec.surv_test.startswith("Log"):
             lines += table(["Group", "Observed events", "Expected events"],
@@ -223,6 +244,10 @@ def draw(ax, df, spec):
             lines.append(f"Hazard ratio (Mantel–Haenszel) {labels[1]} vs {labels[0]}: {hr:.3g} "
                          f"(95% CI {lo:.3g} to {hi:.3g})")
             lines.append(f"  > 1: events happen faster in '{labels[1]}'.")
+            if np.isfinite(hr):
+                sm.stat += f"  ·  hazard ratio {hr:.3g} ({lo:.3g} to {hi:.3g})"
+                sm.notes.append((f"Hazard ratio (Mantel–Haenszel) of '{labels[1]}' vs '{labels[0]}': above 1, "
+                                 f"events happen faster in '{labels[1]}'.", "info"))
         else:
             pairs = [(i, j) for i in range(len(groups)) for j in range(i + 1, len(groups))]
             ps = [compare([groups[i], groups[j]], spec.surv_test)[2] for i, j in pairs]
@@ -234,16 +259,26 @@ def draw(ax, df, spec):
                 rows.append([f"{labels[j]} vs {labels[i]}", _p(p_), _p(q), stars(q, spec),
                              f"{hr:.3g} ({lo:.3g} to {hi:.3g})"])
             lines += table(["Comparison", "p", "p adjusted", "", "Hazard ratio (95% CI)"], rows)
+            sm.tables.insert(1, Table("Pairwise comparisons", [("Comparison", "text"), ("p", "p"),
+                                                                ("p (adjusted)", "p"), ("", "badge"),
+                                                                ("Hazard ratio (95% CI)", "text")],
+                                      [[r_[0], p_, q, r_[3], r_[4]] for r_, p_, q in zip(rows, ps, adj)],
+                                      "p adjusted with Holm-Šídák; the asterisks use the adjusted p."))
+            sm.chips.append(("Pairwise: Holm-Šídák", "p-values of the pairwise tests are adjusted for their number"))
         lines += ["", "The log-rank test weights all times equally; Gehan-Breslow-Wilcoxon gives more weight to",
                   "early events. Both assume censoring is unrelated to the outcome."]
+        sm.notes.append(("The log-rank test weights all times equally; Gehan-Breslow-Wilcoxon gives more weight "
+                         "to early events. Both assume censoring is unrelated to the outcome.", "info"))
     lines += ["", "Number at risk"]
     lines += table(["Group"] + [f"{t:g}" for t in ticks], [[c.name] + [c.n_at(t) for t in ticks] for c in curves])
+    sm.tables.append(Table(f"Number at risk ({spec.x})", [("Group", "text")] + [(f"{t:g}", "num") for t in ticks],
+                           [[c.name] + [c.n_at(t) for t in ticks] for c in curves]))
     if spec.surv_show_p and test_note:
         ax.text(0.04, 0.04, test_note, transform=ax.transAxes, ha="left", va="bottom",   # curves start high
                 fontsize=spec.font_size * 0.85, zorder=25)
     if spec.surv_risk:
         _risk_table(ax, spec, curves, colors, ticks)
-    return labels, "\n".join(lines) + "\n"
+    return labels, Report("\n".join(lines) + "\n", sm)
 
 
 def _risk_table(ax, spec, curves, colors, ticks):

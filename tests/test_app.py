@@ -9,7 +9,7 @@ import pandas as pd
 from scipy import stats
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from explot import curvefit, models as lib  # noqa: E402
+from explot import curvefit, models as lib, plotting  # noqa: E402
 from explot.core import stats as st  # noqa: E402
 
 rng = np.random.default_rng(1)
@@ -585,6 +585,44 @@ def test_figure_layout_blank_same_size_and_gaps():
     assert abs((slots[0][1] - (slots[1][1] + slots[1][3])) - 1.0 / 2.54) < 1e-6      # vertical gap
     assert L.panel_title(lay["panels"][1]) == "Empty 5 × 4 cm"
 
+
+
+def test_figure_shares_axis_ranges_labels_and_colours():
+    from explot import layout as L
+    df = pd.DataFrame({"c": np.tile(["Vehicle", "Drug"], 10), "small": rng.normal(5, 1, 20),
+                       "big": rng.normal(50, 5, 20), "t": np.repeat(np.arange(10.0), 2), "g": ["Drug", "Vehicle"] * 10,
+                       "day": np.repeat(["d1", "d2"], 10)})
+    bar = lambda y: {"columns": {"x": "day", "y": [y], "group": "c"}, "graph": {"kind": "Bar"}}
+    xy = {"columns": {"x": "t", "y": ["big"], "group": "g"}, "graph": {"kind": "XY"}}
+    lay = L.new_layout()
+    lay.update(columns=2, same_y="Each row", same_x="All panels")
+    lay["panels"] = [{"sheet": "s", "state": bar("small")}, {"sheet": "s", "state": bar("big")},
+                     {"sheet": "s", "state": xy}, {"sheet": "s", "state": xy}]
+    book = {"s": df}
+    sizes, extras = L.plan(book, lay)
+    # row 1 shows two different quantities ('small', 'big'): not matched; row 2 shares one axis
+    assert "y_max" not in extras.get(1, {}) and extras[3]["hide_y"] and not extras[2].get("hide_y")
+    assert extras[2]["x_min"] == extras[3]["x_min"] and "x_min" not in extras.get(0, {})   # categories: not shared
+    assert sizes[3][0] < sizes[2][0]                 # no Y tick labels: narrower
+    fig = Figure()
+    assert L.render_layout(book, lay, fig) == []
+    ylims = [sub.axes[0].get_ylim() for sub in fig.subfigs]
+    assert not np.allclose(ylims[0], ylims[1]) and np.allclose(ylims[2], ylims[3])
+    for p in lay["panels"][:2]:                       # the same title: the same quantity
+        p["state"]["graph"]["y_label"] = "Signal"
+    ex2 = L.plan(book, lay)[1]
+    assert ex2[0]["y_max"] == ex2[1]["y_max"] >= 50 and ex2[1]["hide_y"]
+    # 'Vehicle' is first in the bars but second in the XY graph: it keeps one colour
+    c0 = plotting.group_colors(L._panel_spec(lay, lay["panels"][0], book, extras.get(0))[1], ["Vehicle", "Drug"])
+    c2 = plotting.group_colors(L._panel_spec(lay, lay["panels"][2], book, extras.get(2))[1], ["Drug", "Vehicle"])
+    assert c0[0] == c2[1] and c0[1] == c2[0]
+    import io
+    import re
+    buf = io.StringIO()
+    fig.savefig(buf, format="svg")                     # one named group per panel, letter inside it
+    assert re.findall(r'<g id="(Panel_[^"]+)"', buf.getvalue()) == [f"Panel_{c}_s" for c in "ABCD"]
+    lay.update(same_y="Off", same_x="Off", same_colours=False)
+    assert L.plan(book, lay)[1] == {}
 
 
 def test_bar_gap_ticks_and_category_bands():

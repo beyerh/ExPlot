@@ -1,9 +1,13 @@
 """Help: a guide to choosing statistical tests, and the methods / citation text for the current graph."""
 
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QTabWidget,
-    QTextBrowser, QVBoxLayout,
+    QApplication, QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QPlainTextEdit,
+    QPushButton, QRadioButton, QStackedWidget, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
+
+from .. import advice
+from ..core import stats as st
 
 GUIDE = {
     "Graph types": """
@@ -32,7 +36,7 @@ bar, box, violin, scatter dot, XY and histogram graphs; X on XY graphs.</p>""",
 <tr><th align="left">Your data</th><th align="left">Normal-ish values</th><th align="left">Ranks (no normality)</th></tr>
 <tr><td>2 independent groups</td><td>Welch's t-test</td><td>Mann-Whitney U</td></tr>
 <tr><td>2 paired measurements (same animal, donor, experiment)</td><td>Paired t-test</td><td>Wilcoxon signed-rank</td></tr>
-<tr><td>3+ independent groups</td><td>Welch's ANOVA + Games-Howell<br>(or one-way ANOVA + Tukey;<br>vs a control: Dunnett)</td><td>Kruskal-Wallis + Dunn</td></tr>
+<tr><td>3+ independent groups</td><td>Welch's ANOVA + Tamhane's T2<br>(or one-way ANOVA + Tukey;<br>vs a control: Dunnett)</td><td>Kruskal-Wallis + Dunn</td></tr>
 <tr><td>3+ repeated measurements</td><td>Repeated measures ANOVA<br>+ paired tests (Šídák)</td><td>Friedman + Conover / Nemenyi</td></tr>
 <tr><td>Two factors (category × group)</td><td colspan="2">Two-way ANOVA + Šídák, or separate tests per category</td></tr>
 <tr><td>Counts of outcomes (yes / no)</td><td colspan="2">Graph type <i>Contingency</i>: Fisher's exact test, chi-square</td></tr>
@@ -86,8 +90,12 @@ categories (Holm-Šídák).</p>""",
 <ul>
 <li><b>Tukey's HSD</b>: all pairs, equal variances.</li>
 <li><b>Dunnett</b>: each group vs a control, after a one-way ANOVA (chosen with <i>Compare: each vs control</i>).</li>
-<li><b>Games-Howell</b>: all pairs, unequal variances (goes with Welch's ANOVA).</li>
-<li><b>Tamhane's T2</b>: conservative, unequal variances.</li>
+<li><b>Tamhane's T2</b> (default after Welch's ANOVA): all pairs, unequal variances. Welch t-tests with a
+Šídák correction for the number of pairs; slightly conservative, so it holds its false-positive rate
+even with small groups.</li>
+<li><b>Games-Howell</b>: all pairs, unequal variances, a little more power than Tamhane's T2. With small
+groups (fewer than about 6 values) and very different variances it can give slightly more false
+positives than promised; suits larger groups.</li>
 <li><b>Scheffé</b>: any contrast; very conservative for pairs.</li>
 <li><b>Paired tests, Šídák</b>: after a repeated measures ANOVA (paired t-tests) or a Friedman test
 (Wilcoxon signed-rank tests).</li>
@@ -141,6 +149,387 @@ class GuideDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         self.resize(860, 580)
+
+
+class TestWizard(QDialog):
+    """A few questions about the experiment; the answers choose the tests (explot.advice.recommend).
+    The answers start from what the data suggest (marked "suggested by your data"); the facts behind
+    each suggestion are shown with the question. Nothing is applied before Apply."""
+    guide_requested = Signal()
+    SUGGESTED = "   ← suggested by your data"
+
+    def __init__(self, parent, stats, settings, groups, data=None):
+        """data: {"df", "x", "value", "hue", "replicate"} of the graph, to look at the other columns."""
+        super().__init__(parent)
+        self.setWindowTitle("Which test?")
+        self.result_settings = None
+        self.groups = [str(g) for g in groups]
+        self.k = len(self.groups)
+        s = {**st.DEFAULT_SETTINGS, **(settings or {})}
+        self.alpha = float(s.get("alpha_level", 0.05))
+        ok = stats is not None and stats.descriptives and not stats.error
+        self.fams = advice.families(stats) if ok else []
+        self.grouped = bool(ok and stats.structure == "grouped" and len(self.fams) > 1)
+        self.superplot_now = advice.is_superplot(stats)
+        data = data or {}
+        self.design = advice.design(data.get("df"), data.get("x"), data.get("value"), data.get("hue"),
+                                    data.get("replicate")) if data.get("df") is not None else None
+        if self.design is not None and not self.design.in_every_group:
+            self.design = None
+        self.can_superplot = (self.design is not None and self.design.kind == "replicate" and not data.get("hue"))
+        self.ratio = advice.all_cells(stats).sd_ratio if self.grouped else 1.0
+
+        lay = QVBoxLayout(self)
+        self.step = QLabel(objectName="muted")
+        lay.addWidget(self.step)
+        self.stack = QStackedWidget()
+        lay.addWidget(self.stack, 1)
+        self.pages = []
+        self.replicates = self.compare = self.two_way = None
+
+        if 0 < self.k < 2:
+            page = QWidget()
+            v = QVBoxLayout(page)
+            v.addWidget(QLabel("<b>There is only one group, so there is nothing to compare.</b>", wordWrap=True))
+            v.addWidget(QLabel("Statistics compare two or more groups (Format › Data: the X column holds the "
+                               "groups, or Group by splits them). A test of one group against a fixed value "
+                               "(one-sample t-test) is not available yet.", objectName="muted", wordWrap=True))
+            v.addStretch(1)
+            self.stack.addWidget(page)
+            self.pages.append(page)
+            self._buttons(lay, only_close=True)
+            self._show(0)
+            self.resize(620, 300)
+            return
+
+        # 0. experiments with many values each (pseudo-replication)
+        if self.design is not None and self.design.kind == "replicate" and not self.superplot_now:
+            dz = self.design
+            n_max = max((max(f.n) for f in self.fams), default=0)
+            if self.can_superplot:
+                self.replicates = self._choice(
+                    f"Your values come from {dz.units} experiments ('{dz.column}'). What is n?",
+                    [(f"The experiments: test their means (SuperPlot, n = {dz.units} per group)", True),
+                     (f"Every value is independent (n = up to {n_max} per group)", False)],
+                    dz.describe() + " Cells or wells of one experiment share its day, culture and handling; "
+                    "testing them as replicates makes p-values far too small. A SuperPlot shows every value, "
+                    "coloured by experiment, and tests the experiment means.",
+                    suggested=0)
+            else:
+                self._message(f"Your values come from {dz.units} experiments ('{dz.column}')",
+                              dz.describe() + " The tests below treat every value as independent, which makes "
+                              "p-values far too small. Average the values of each experiment first (one value "
+                              "per experiment and group) and test those.", "warning")
+
+        # 1. design
+        paired_now = (s["test_type"] in st.PAIRED_TWO_SAMPLE) if self.k == 2 else (
+            s["anova_type"] in st.REPEATED_OMNIBUS)
+        sugg_paired = None
+        if self.design is not None and self.design.kind == "subject":
+            sugg_paired = 1
+        subj = stats.settings.get("subject_col") if ok else None
+        how = (f"Values are matched by the column '{subj}'." if subj else
+               f"Choosing paired matches the values by '{self.design.column}'."
+               if sugg_paired else
+               "ExPlot matches paired values by the Replicate column (Format › Data) when you choose one, "
+               "otherwise by their order: the 1st value of each group belongs to the same subject, and so on.")
+        facts = (self.design.describe() + " " if sugg_paired else "")
+        self.paired = self._choice(
+            "Are the groups independent, or measured on the same subjects?",
+            [("Independent: different animals, donors, cultures or wells in each group",
+              not (paired_now or sugg_paired)),
+             ("The same subjects in every group: before / after, left / right, or one experiment (donor, "
+              "animal) with every condition", bool(paired_now or sugg_paired))],
+            facts + "Pairing removes the differences between subjects, which often gives much more power. " + how,
+            suggested=sugg_paired)
+        self.paired_page = self.pages[-1]
+
+        # 2. comparisons
+        if self.k > 2:
+            m = self.k * (self.k - 1) // 2
+            mode = s.get("comparisons", st.COMPARE_ALL)
+            page, self.compare = self._choice_page(
+                "Which groups do you want to compare?",
+                [(f"All pairs ({m} comparisons)", mode == st.COMPARE_ALL),
+                 (f"Each group with a control ({self.k - 1} comparisons)", mode == st.COMPARE_CONTROL),
+                 ("Only some pairs: tick them in Format › Statistics afterwards", mode == st.COMPARE_SELECTED)],
+                "Fewer comparisons need less correction, so each has more power. Decide this from the question "
+                "of the experiment, before looking at the results."
+                + (f" With {self.k} groups, all pairs means {m} comparisons." if self.k >= 5 else ""))
+            self.control = QComboBox()
+            self.control.addItems(self.groups)
+            if s.get("control") in self.groups:
+                self.control.setCurrentText(str(s["control"]))
+            row = QHBoxLayout()
+            row.addSpacing(24)
+            row.addWidget(QLabel("Control:"))
+            row.addWidget(self.control, 1)
+            page.layout().insertLayout(page.layout().count() - 3, row)
+            self.compare.buttonToggled.connect(lambda *_: self.control.setEnabled(self.compare.checkedId() == 1))
+            self.control.setEnabled(self.compare.checkedId() == 1)
+
+        # 3. grouped data
+        if self.grouped:
+            two_now = s["grouped_analysis"] == st.GROUPED_TWO_WAY
+            unequal = self.ratio >= advice.SD_RATIO
+            facts = (f"In your data the SDs differ {self.ratio:.1f}-fold between the cells: the two-way ANOVA "
+                     "would pool very different variances, so separate tests are safer here." if unequal else
+                     f"In your data the SDs differ at most {self.ratio:.1f}-fold between the cells: both choices "
+                     "are fair. The two-way ANOVA gives more power and also tests the interaction.")
+            self.two_way = self._choice(
+                "Your data have categories (X) and groups within them. How should they be analysed?",
+                [("Separately in each category, corrected across categories (Holm-Šídák)",
+                  unequal or not two_now),
+                 ("One two-way ANOVA with Šídák comparisons within each category (as GraphPad Prism does)",
+                  two_now and not unequal)],
+                "Separate tests use each category's own variance. The two-way ANOVA pools the variance of all "
+                "cells, assumes it is the same everywhere, and needs independent values (no repeated "
+                "measures). " + facts, suggested=0 if unequal else None)
+
+        # 4. values
+        ranks_now = (s["test_type"] in (advice.MANN_WHITNEY, advice.WILCOXON)) if self.k == 2 else (
+            s["anova_type"] in st.NONPARAMETRIC_OMNIBUS)
+        self.ranks_page, self.ranks = self._choice_page(
+            "How should the values be compared?",
+            [("By their means (t-test, ANOVA): values roughly symmetric, without extreme outliers", True),
+             ("By ranks (non-parametric): skewed values, outliers, or scores and ranks", False)],
+            "")
+        self._ranks_now = ranks_now
+
+        # 5. summary
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.addWidget(QLabel("<b>ExPlot will use</b>"))
+        self.summary = QLabel(wordWrap=True)
+        self.summary.setTextFormat(Qt.RichText)
+        v.addWidget(self.summary)
+        v.addStretch(1)
+        self.stack.addWidget(page)
+        self.pages.append(page)
+        self._buttons(lay)
+        self._show(0)
+        self.resize(640, 460)
+
+    # ---------------------------------------------------------------- building blocks
+    def _buttons(self, lay, only_close=False):
+        row = QHBoxLayout()
+        guide = QPushButton("Statistics guide…")
+        guide.setToolTip("The explanations of every test")
+        guide.clicked.connect(self.guide_requested)
+        row.addWidget(guide)
+        row.addStretch(1)
+        self.back, self.next = QPushButton("Back"), QPushButton("Next", objectName="primary")
+        cancel = QPushButton("Close" if only_close else "Cancel")
+        cancel.clicked.connect(self.reject)
+        self.back.clicked.connect(lambda: self._go(-1))
+        self.next.clicked.connect(lambda: self._go(1))
+        row.addWidget(cancel)
+        if not only_close:
+            row.addWidget(self.back)
+            row.addWidget(self.next)
+            self.next.setDefault(True)
+        else:
+            self.back.hide()
+            self.next.hide()
+        lay.addLayout(row)
+
+    def _choice_page(self, question, options, note, suggested=None):
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.addWidget(QLabel(f"<b>{question}</b>", wordWrap=True))
+        group = QButtonGroup(page)
+        for i, (text, checked) in enumerate(options):
+            b = QRadioButton(text + (self.SUGGESTED if i == suggested else ""))
+            b.setChecked(checked)
+            group.addButton(b, i)
+            v.addWidget(b)
+        if group.checkedId() < 0:
+            group.button(0).setChecked(True)
+        v.addSpacing(6)
+        page.note = QLabel(note, objectName="muted", wordWrap=True)
+        v.addWidget(page.note)
+        v.addStretch(1)
+        self.stack.addWidget(page)
+        self.pages.append(page)
+        return page, group
+
+    def _choice(self, question, options, note, suggested=None):
+        return self._choice_page(question, options, note, suggested)[1]
+
+    def _message(self, title, text, kind="info"):
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.addWidget(QLabel(f"<b>{'⚠  ' if kind == 'warning' else ''}{title}</b>", wordWrap=True))
+        v.addWidget(QLabel(text, wordWrap=True))
+        v.addStretch(1)
+        self.stack.addWidget(page)
+        self.pages.append(page)
+
+    # ---------------------------------------------------------------- what the data say
+    def _superplot(self):
+        return self.replicates is not None and self.replicates.checkedId() == 0
+
+    def _n(self):
+        """Values per group the tests will use: (smallest, largest)."""
+        if self._superplot() or self.superplot_now:
+            u = self.design.units if self.design else min((min(f.n) for f in self.fams), default=0)
+            return u, u
+        ns = [n for f in self.fams for n in f.n]
+        return (min(ns), max(ns)) if ns else (0, 0)
+
+    def _skewed(self):
+        lo, _ = self._n()
+        return bool(self.fams) and not self._superplot() and lo >= advice.SHAPE_N and \
+            sum(f.skewed for f in self.fams) * 2 > len(self.fams)
+
+    def _prepare_values(self):
+        """The values page depends on the answers before it (a SuperPlot tests a few means)."""
+        lo, hi = self._n()
+        skewed = self._skewed()
+        if not getattr(self, "_values_set", False):     # first visit: start from the data
+            want = 1 if skewed else (1 if self._ranks_now and lo >= advice.SHAPE_N else 0)
+            self.ranks.button(want).setChecked(True)
+            self._values_set = True
+        for i in (0, 1):
+            b = self.ranks.button(i)
+            # mark only what the data can judge: too few values say nothing about the shape
+            judged = bool(self.fams) and (skewed or lo >= advice.SHAPE_N)
+            b.setText(b.text().replace(self.SUGGESTED, "") + (self.SUGGESTED if judged and i == int(skewed)
+                                                               else ""))
+        out = ["Tests of means are robust to moderate departures from normality, especially with similar "
+               "group sizes. Rank tests make fewer assumptions but have little power with small groups."]
+        if not self.fams:
+            out.append("Draw a bar, box, violin or scatter dot graph with statistics on to see what ExPlot finds "
+                       "in your data.")
+        else:
+            what = "experiment means" if (self._superplot() or self.superplot_now) else "values"
+            out.append(f"Your data: {lo}–{hi} {what} per group." if lo != hi else f"Your data: {lo} {what} per group.")
+            if skewed:
+                out.append("Most groups look clearly skewed (mean and median far apart): ranks suit them better.")
+            elif lo >= advice.SHAPE_N:
+                out.append("The groups look roughly symmetric: means are a good choice.")
+            else:
+                out.append("Too few values per group to judge their shape; means are the usual choice.")
+        self.ranks_page.note.setText(" ".join(out))
+
+    def _warnings(self, a):
+        """What speaks against the chosen combination, from the data."""
+        out = []
+        lo, _ = self._n()
+        paired, ranks = a["paired"], a["ranks"]
+        if self.design is not None and self.design.kind == "replicate" and not self.superplot_now \
+                and not a.get("superplot"):
+            out.append(f"Every value is tested as an independent replicate although they come from "
+                       f"{self.design.units} experiments: p-values will be far too small.")
+        if ranks and self.k == 2 and lo and not paired:
+            ns = [f.n for f in self.fams if len(f.n) == 2]
+            worst = max((advice.min_p_mann_whitney(*n) for n in ns), default=0)
+            if worst > self.alpha:
+                out.append(f"With {lo} values per group, the Mann-Whitney test cannot give p ≤ {self.alpha:g} "
+                           f"(smallest possible p = {worst:.3g}). Choose means.")
+        if ranks and paired and self.k == 2 and lo and advice.min_p_wilcoxon(lo) > self.alpha:
+            out.append(f"With {lo} pairs, the Wilcoxon signed-rank test cannot give p ≤ {self.alpha:g} "
+                       f"(smallest possible p = {advice.min_p_wilcoxon(lo):.3g}). Choose means.")
+        if ranks and self.k > 2 and lo and lo < 5:
+            out.append(f"With {lo} values per group, rank tests have very little power.")
+        if paired and self.fams and not (self.design and self.design.kind == "subject") and not a.get("superplot"):
+            if any(len(set(f.n)) > 1 for f in self.fams):
+                out.append("The groups have different numbers of values, so they cannot be paired by order: "
+                           "choose the column that names the subjects as Replicate (Format › Data).")
+            else:
+                out.append("No column names the subjects, so the values are paired by their order (the 1st value "
+                           "of each group with the 1st of the others). If a column names them, choose it as "
+                           "Replicate (Format › Data).")
+        if not ranks and self._skewed():
+            out.append("Most groups look clearly skewed: rank-based tests or a log scale may suit them better.")
+        if a.get("two_way") and self.ratio >= advice.SD_RATIO:
+            out.append(f"The SDs differ {self.ratio:.1f}-fold between the cells: the two-way ANOVA pools them "
+                       "into one variance.")
+        if a.get("two_way") and (paired or ranks):
+            out.append("A two-way ANOVA here needs independent values compared by means, so separate tests "
+                       "per category are used instead.")
+        return out
+
+    # ---------------------------------------------------------------- navigation
+    def _show(self, i):
+        self.stack.setCurrentIndex(i)
+        page = self.pages[i]
+        last = i == len(self.pages) - 1
+        self.step.setText(f"Step {i + 1} of {len(self.pages)}" if not last or len(self.pages) == 1 else "Summary")
+        self.back.setEnabled(i > 0)
+        self.next.setText("Apply" if last else "Next")
+        if page is getattr(self, "paired_page", None) and self._superplot() and self.design.in_every_group \
+                and not getattr(self, "_paired_set", False):
+            self.paired.button(1).setChecked(True)      # each experiment has every condition: pair by it
+            b = self.paired.button(1)
+            if self.SUGGESTED not in b.text():
+                b.setText(b.text() + self.SUGGESTED)
+            self._paired_set = True
+            page.note.setText(f"Each of the {self.design.units} experiments has every condition, so their means "
+                              f"can be paired by '{self.design.column}' (recommended for SuperPlots: it removes "
+                              "the day-to-day differences between experiments).")
+        if page is getattr(self, "ranks_page", None):
+            self._prepare_values()
+        if last and hasattr(self, "summary"):
+            self._summarise()
+
+    def _go(self, d):
+        i = self.stack.currentIndex()
+        if d > 0 and i == len(self.pages) - 1:
+            self.accept()
+            return
+        self._show(max(0, min(len(self.pages) - 1, i + d)))
+
+    def answers(self):
+        compare = st.COMPARE_ALL
+        control = None
+        if self.compare is not None:
+            compare = st.COMPARE_OPTIONS[self.compare.checkedId()]
+            if compare == st.COMPARE_CONTROL:
+                control = self.control.currentText()
+        return dict(paired=self.paired.checkedId() == 1, ranks=self.ranks.checkedId() == 1, k=max(self.k, 2),
+                    compare=compare, control=control,
+                    two_way=None if self.two_way is None else self.two_way.checkedId() == 1,
+                    design=self.design, superplot=self._superplot())
+
+    def _summarise(self):
+        a = self.answers()
+        s, why = advice.recommend(**a)
+        self.result_settings = s
+        tests = []
+        if self.k == 0:                     # groups not known yet (no graph drawn)
+            tests = [f"2 groups: {st.TTEST_LABELS.get(s['test_type'], s['test_type'])}",
+                     f"3 or more: {st.ANOVA_LABELS.get(s['anova_type'], s['anova_type'])} then "
+                     + s["posthoc_type"]]
+        elif self.k <= 2:
+            tests.append(st.TTEST_LABELS.get(s["test_type"], s["test_type"]))
+        else:
+            tests.append(st.ANOVA_LABELS.get(s["anova_type"], s["anova_type"]))
+            if s["comparisons"] == st.COMPARE_ALL:
+                tests.append("then " + s["posthoc_type"].replace("Scheffe's", "Scheffé's"))
+            elif s["comparisons"] == st.COMPARE_CONTROL:
+                tests.append(f"then each group vs '{s.get('control')}'")
+            else:
+                tests.append("then the pairs you tick")
+        if s.get("grouped_analysis") == st.GROUPED_TWO_WAY:
+            tests = ["Two-way ANOVA, then Šídák comparisons within each category"]
+        elif s.get("grouped_analysis"):
+            tests.append("in each category, corrected across categories")
+        if s.get("kind"):
+            tests.insert(0, "SuperPlot of the experiment means:")
+        warn = self._warnings(a)
+        changes = []
+        if s.get("kind"):
+            changes.append(f"graph type {s['kind']}")
+        if s.get("replicate"):
+            changes.append(f"Replicate column '{s['replicate']}'")
+        self.summary.setText(
+            f"<p style='font-size:14px'><b>{' '.join(tests) if s.get('kind') else ', '.join(tests)}</b></p>"
+            + "".join(f"<p>{w}</p>" for w in why)
+            + "".join(f"<p style='color:#B26B00'>⚠ {w}</p>" for w in warn)
+            + (f"<p>Also sets: {', '.join(changes)} (Format › Data).</p>" if changes else "")
+            + "<p style='color:gray'>The choice is shown in Format › Statistics, where you can still change "
+              "it. The Results panel then says if anything in the data speaks against it.</p>")
 
 
 class MethodsDialog(QDialog):

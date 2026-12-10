@@ -172,6 +172,10 @@ class StatsPanel(QWidget):
                                       "Dunn after Kruskal-Wallis)."}
         self.compare_hint.setText(hints[mode])
         self.bracket_style.setEnabled(mode == st.COMPARE_CONTROL)
+        self.bracket_style.setToolTip("Brackets between the compared groups, or stars above each group"
+                                      if mode == st.COMPARE_CONTROL else
+                                      "Stars above the groups need Compare: 'Each vs control'; "
+                                      "other comparisons are shown as brackets.")
 
     def set_groups(self, names):
         """Names of the groups being compared (x categories, or the groups within categories)."""
@@ -216,6 +220,25 @@ class StatsPanel(QWidget):
                 "comparisons": self.compare.currentText(), "control": self.control.currentText() or None,
                 "pairs": pairs}
 
+    def apply(self, changes):
+        """Set some settings (from advice or the test wizard) and redraw once."""
+        widgets = {"test_type": self.ttest, "alternative": self.alternative, "anova_type": self.anova,
+                   "posthoc_type": self.posthoc, "grouped_analysis": self.grouped, "comparisons": self.compare}
+        blocked = list(widgets.values()) + [self.control, self.enabled]
+        for w in blocked:
+            w.blockSignals(True)
+        try:
+            self.enabled.setChecked(True)
+            for key, w in widgets.items():
+                if key in changes and w.findText(str(changes[key])) >= 0:
+                    w.setCurrentText(str(changes[key]))
+            if changes.get("control") is not None and self.control.findText(str(changes["control"])) >= 0:
+                self.control.setCurrentText(str(changes["control"]))
+        finally:
+            for w in blocked:
+                w.blockSignals(False)
+        self._changed()
+
     def stars_above(self):
         return (self.compare.currentText() == st.COMPARE_CONTROL
                 and self.bracket_style.currentText() == BRACKET_STYLES[1])
@@ -237,7 +260,7 @@ class StatsPanel(QWidget):
         elif anova == "Kruskal-Wallis H test (non-parametric)":
             want = None if ph in nonpar else "Dunn's test"
         elif anova == "Welch's ANOVA":
-            want = None if ph in ("Games-Howell", "Tamhane's T2") else "Games-Howell"
+            want = None if ph in ("Games-Howell", "Tamhane's T2") else "Tamhane's T2"
         else:
             want = None if ph not in nonpar and ph != paired else "Tukey's HSD"
         if want:

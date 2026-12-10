@@ -95,9 +95,18 @@ def test(obs):
         _, p = sstats.fisher_exact(obs)
         out.update(name="Fisher's exact test", p=p, stat="two-sided")
         try:
-            orr = ctg.odds_ratio(obs)
+            # second row vs first (as the relative risk below): the sample odds ratio (c·b)/(d·a) with
+            # Woolf's CI, as GraphPad Prism and most papers report it; with an empty cell it is 0 or
+            # infinite, so the conditional (exact) estimate and its CI are used instead
+            swapped = obs[::-1]
+            if (obs > 0).all():
+                orr = ctg.odds_ratio(swapped, kind="sample")
+                what = "odds ratio"
+            else:
+                orr = ctg.odds_ratio(swapped, kind="conditional")
+                what = "odds ratio (conditional estimate, a cell is 0)"
             lo, hi = orr.confidence_interval(0.95)
-            out["effect"] = f"odds ratio {orr.statistic:.3g} (95% CI {lo:.3g} to {hi:.3g})"
+            out["effect"] = f"{what} {orr.statistic:.3g} (95% CI {lo:.3g} to {hi:.3g})"
         except Exception:
             out["effect"] = ""
         try:
@@ -208,14 +217,34 @@ def draw(ax, df, spec):
             for i, r in enumerate(rows)]
     body.append(["Total"] + [str(obs[:, j].sum()) for j in range(len(outs))] + [str(obs.sum())])
     lines += table(head, body) + [""]
+    from ..summary import Report, Summary, Table, verdict
+    alpha = float(spec.stats_settings.get("alpha_level", 0.05))
+    n_total = int(obs.sum())
+    sm = Summary(kicker=f"{len(rows)} × {len(outs)} table · N = {n_total}", title="Counts")
+    sm.chips.append((f"Counts from '{count_col}'" if count_col else "Rows counted (one per subject)",
+                     "How the counts were made"))
+    sm.tables.append(Table("Counts (% of row)", [(str(spec.x), "text")] + [(str(o), "num") for o in outs]
+                           + [("Total", "num")],
+                           [[str(r_)] + [(f"{obs[i, j]} ({pct[i, j]:.1f}%)", int(obs[i, j])) for j in range(len(outs))]
+                            + [int(totals[i])] for i, r_ in enumerate(rows)]
+                           + [["Total"] + [int(obs[:, j].sum()) for j in range(len(outs))] + [n_total]]))
     overall = test(obs) if len(rows) > 1 else None
+    if overall:
+        sm.kicker = f"{overall['name']} · {len(rows)} × {len(outs)} table · N = {n_total}"
+        sm.title = verdict(overall["p"], alpha, "The proportions differ")
+        sm.badge = stars(overall["p"], spec) if np.isfinite(overall["p"]) else ""
+        sm.p = overall["p"] if np.isfinite(overall["p"]) else None
+        sm.stat = overall["stat"] + (f"  ·  {overall['effect']}" if overall["effect"] else "")
+        if obs.shape == (2, 2) and overall.get("effect"):
+            sm.notes.append((f"Odds ratio and relative risk: '{outs[0]}' in '{rows[1]}' vs '{rows[0]}'.", "info"))
+        sm.notes += [(n, "warning") for n in overall["notes"]]
     if overall:
         lines += ["Overall test", f"  {overall['name']}: {overall['stat']}, p = {_p(overall['p'])}  "
                   f"{stars(overall['p'], spec) if np.isfinite(overall['p']) else ''}"]
         if overall["effect"]:
             lines.append(f"  Effect size: {overall['effect']}")
         if obs.shape == (2, 2) and overall.get("effect"):
-            lines.append(f"  Relative risk: proportion '{outs[0]}' in '{rows[1]}' vs '{rows[0]}'.")
+            lines.append(f"  Odds ratio and relative risk: '{outs[0]}' in '{rows[1]}' vs '{rows[0]}'.")
         lines += [f"  Note: {n}" for n in overall["notes"]] + [""]
     pairs = []
     if spec.cont_compare != "Overall test only" and len(rows) > 2:
@@ -229,6 +258,12 @@ def draw(ax, df, spec):
         lines += table(["Comparison", "Test", "p", "p adjusted", ""],
                        [[f"{rows[a]} vs {rows[b]}", r["name"], _p(r["p"]), _p(q), stars(q, spec)]
                         for (a, b), r, q in zip(pairs, res, adj)])
+        sm.tables.append(Table("Pairwise comparisons", [("Comparison", "text"), ("Test", "same"), ("p", "p"),
+                                                        ("p (adjusted)", "p"), ("", "badge")],
+                               [[f"{rows[a]} vs {rows[b]}", r["name"], r["p"], q, stars(q, spec)]
+                                for (a, b), r, q in zip(pairs, res, adj)],
+                               "p adjusted with Holm-Šídák; the asterisks use the adjusted p."))
+        sm.chips.append(("Pairwise: Holm-Šídák", "p-values of the pairwise tests are adjusted for their number"))
         lines.append("")
         pairs = list(zip(pairs, adj))
     elif overall and len(rows) == 2 and spec.cont_compare != "Overall test only":
@@ -237,17 +272,25 @@ def draw(ax, df, spec):
     if ratio:
         lines.append(f"Goodness of fit to the expected ratio {':'.join(f'{r:g}' for r in ratio)} "
                      f"({':'.join(map(str, outs))})")
-        rows_gof = []
+        rows_gof, gof_p = [], []
         for i, r in enumerate(rows):
             if totals[i] == 0:
                 continue
             chi2, p, exp = goodness_of_fit(obs[i], ratio)
             rows_gof.append([str(r), " / ".join(str(v) for v in obs[i]), " / ".join(f"{v:.1f}" for v in exp),
                              f"{chi2:.3f}", _p(p), stars(p, spec)])
+            gof_p.append((chi2, p))
         lines += table([str(spec.x), "Observed", "Expected", "χ²", "p", ""], rows_gof)
+        sm.tables.append(Table(f"Goodness of fit to {':'.join(f'{r:g}' for r in ratio)}",
+                               [(str(spec.x), "text"), ("Observed", "text"), ("Expected", "text"), ("χ²", "num"),
+                                ("p", "p"), ("", "badge")],
+                               [[g[0], g[1], g[2], float(c2), float(pv), g[5]] for g, (c2, pv) in zip(rows_gof, gof_p)],
+                               "p < 0.05: the counts differ from the expected ratio."))
         lines += ["  p < 0.05: the counts differ from the expected ratio.", ""]
     lines += ["Counts are per subject (each subject counted once). Do not use bar graphs with t-tests for",
               "proportions; report the counts with the percentages."]
+    sm.notes.append(("Counts are per subject (each subject counted once). Report the counts with the "
+                     "percentages, not bar graphs with t-tests.", "info"))
 
     # ---- on the graph
     span = top
@@ -270,7 +313,7 @@ def draw(ax, df, spec):
     if percent:
         ax.set_yticks([0, 25, 50, 75, 100])
     ax.spines["left"].set_bounds(0, top)
-    return labels, "\n".join(lines) + "\n"
+    return labels, Report("\n".join(lines) + "\n", sm)
 
 
 def _rgb(c):

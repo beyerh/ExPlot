@@ -8,7 +8,7 @@ it in Summary and Full report.  Clicking a comparison outlines its bracket on th
 
 import math
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel,
@@ -203,10 +203,24 @@ class Table(QTableWidget):
 def _scroll(layout):
     """A column that scrolls when the panel is short, instead of squeezing its cards together."""
     from PySide6.QtWidgets import QScrollArea
+
+    class Column(QScrollArea):
+        def resizeEvent(self, e):
+            super().resizeEvent(e)
+            self.fit()
+
+        def fit(self):
+            """Wrapped text is as tall as the column's width makes it: reserve that height, so the
+            column scrolls instead of clipping the cards."""
+            lay = self.widget().layout()
+            w = self.viewport().width()
+            h = lay.totalHeightForWidth(w) if lay.hasHeightForWidth() else lay.sizeHint().height()
+            self.widget().setMinimumHeight(max(0, h))
+
     inner = QWidget(objectName="resultColumn")
     inner.setLayout(layout)
     layout.setContentsMargins(0, 0, 4, 0)
-    area = QScrollArea(objectName="resultColumn")
+    area = Column(objectName="resultColumn")
     area.setWidget(inner)
     area.setWidgetResizable(True)
     area.setFrameShape(QFrame.NoFrame)
@@ -247,10 +261,12 @@ class _Flow(QWidget):
 class ResultsView(QWidget):
     comparison_selected = Signal(int)       # index into StatsResult.comparisons, -1 for none
     export_requested = Signal(bool)         # True: the curve fit, False: the statistics
+    hint_applied = Signal(dict)             # the settings a hint suggests (Statistics panel keys)
 
     def __init__(self):
         super().__init__()
         self.stats = None
+        self.summary = None
         self.fit = None
         self.texts = {"stats": "", "fit": ""}
         self._chosen = None                 # the view the user picked (kept while it has content)
@@ -295,7 +311,7 @@ class ResultsView(QWidget):
         self.report.setFont(mono)
         self.report.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.stack.addWidget(self.report)
-        self._show(0)
+        self.set_results()            # start empty ("Results appear here…"), not with blank cards
 
     # ---------------------------------------------------------------- layout
     def _card(self):
@@ -314,9 +330,9 @@ class ResultsView(QWidget):
         left = QVBoxLayout()
         left.setSpacing(6)
         self.head_card, v = self._card()
-        self.head_kicker = _label("", "resultKicker", False)
-        self.head_title = _label("", "resultTitle", False)
-        self.head_stat = _label("", "resultStat", False)
+        self.head_kicker = _label("", "resultKicker")
+        self.head_title = _label("", "resultTitle")
+        self.head_stat = _label("", "resultStat")
         for w in (self.head_kicker, self.head_title, self.head_stat):
             v.addWidget(w)
         left.addWidget(self.head_card)
@@ -337,6 +353,15 @@ class ResultsView(QWidget):
         self.sum_text.setLineWrapMode(QPlainTextEdit.NoWrap)
         h.addWidget(self.sum_table, 3)
         h.addWidget(self.sum_text, 3)
+        self.extra_lay = QVBoxLayout()           # tables of graph types with their own analysis
+        self.extra_lay.setSpacing(4)
+        self.extra = _scroll(self.extra_lay)
+        self.extra.setMaximumWidth(16777215)
+        h.addWidget(self.extra, 3)
+        self.extra.hide()
+        self.sum_space = QWidget()               # keeps the cards on the left when nothing is on the right
+        h.addWidget(self.sum_space, 3)
+        self.extra_tables = []
         self.sum_left = lw
         self.stack.addWidget(page)
 
@@ -348,9 +373,9 @@ class ResultsView(QWidget):
         left = QVBoxLayout()
         left.setSpacing(6)
         self.fit_card, v = self._card()
-        self.fit_kicker = _label("", "resultKicker", False)
-        self.fit_title = _label("", "resultTitle", False)
-        self.fit_formula = _label("", "resultStat", False)
+        self.fit_kicker = _label("", "resultKicker")
+        self.fit_title = _label("", "resultTitle")
+        self.fit_formula = _label("", "resultStat")
         for w in (self.fit_kicker, self.fit_title, self.fit_formula):
             v.addWidget(w)
         left.addWidget(self.fit_card)
@@ -379,6 +404,7 @@ class ResultsView(QWidget):
         self.stack.setCurrentIndex(i)
         self.buttons.button(i).setChecked(True)
         self.copy_btn.setEnabled(self._has(VIEWS[i]))
+        self.export_btn.setEnabled(any(self._has(v) for v in VIEWS))
 
     def _picked(self, i):
         self._chosen = VIEWS[i]
@@ -390,7 +416,7 @@ class ResultsView(QWidget):
     def _has(self, name):
         s = self.stats
         if name == "Summary":
-            return bool(s is not None or self.texts["stats"])
+            return bool(s is not None or self.texts["stats"] or self.summary is not None)
         if name == "Comparisons":
             return bool(s is not None and s.comparisons)
         if name == "Descriptives":
@@ -404,10 +430,16 @@ class ResultsView(QWidget):
            "Curve fit": "Switch on Format › Curve fit for an XY graph."}
 
     # ---------------------------------------------------------------- content
-    def set_results(self, stats=None, stats_text="", fit=None, fit_text="", notes=(), message="", level=0.95):
+    def set_results(self, stats=None, stats_text="", fit=None, fit_text="", notes=(), message="", level=0.95,
+                    summary=None, hints=()):
         """stats: core.stats.StatsResult or None; stats_text: its text report (or the report of a graph
         type without tables, or ``message``); fit: curvefit.FitReport or None; notes: data processing."""
         self.stats, self.fit = stats, fit
+        self.summary = summary if stats is None else None
+        self.hints = list(hints) if stats is not None else []
+        if self.hints:
+            stats_text = (stats_text or "") + "\nADVICE\n======\n" + "".join(
+                f"  - {h.text}\n" for h in self.hints)
         head = ("DATA PROCESSING\n" + "\n".join(f"  {n}" for n in notes) + "\n\n") if notes else ""
         self.texts = {"stats": head + (stats_text or message) if (stats_text or message) else "",
                       "fit": head + fit_text if fit is not None else ""}
@@ -442,8 +474,34 @@ class ResultsView(QWidget):
         lab = _label(("⚠  " if kind == "warning" else "") + text, name)
         lay.addWidget(lab)
 
+    def _hint(self, lay, h):
+        """A piece of advice on the choice of test, with a button that applies it."""
+        box = QFrame(objectName="hintWarn" if h.kind == "warning" else "hintNote")
+        row = QHBoxLayout(box)
+        row.setContentsMargins(8, 5, 6, 5)
+        row.setSpacing(8)
+        text = _label(("⚠  " if h.kind == "warning" else "") + h.text, "hintText")
+        row.addWidget(text, 1)
+        if h.action and h.button:
+            b = QPushButton(h.button, objectName="hintButton")
+            b.setToolTip("Changes Format › Statistics: " + ", ".join(
+                f"{v}" for k, v in h.action.items() if isinstance(v, str)))
+            b.clicked.connect(lambda _=False, a=dict(h.action): self.hint_applied.emit(a))
+            row.addWidget(b, 0, Qt.AlignVCenter)
+        lay.addWidget(box)
+
     def _fill_summary(self, s, text, message):
+        self._fill_summary_parts(s, text, message)
+        right = any(w.isVisibleTo(self) for w in (self.sum_table, self.sum_text, self.extra))
+        self.sum_space.setVisible(not right)
+        self.sum_left.fit()
+        QTimer.singleShot(0, self.sum_left.fit)      # again once the new cards have their width
+
+    def _fill_summary_parts(self, s, text, message):
         self._clear(self.notes)
+        self._clear_extra()
+        if s is None and self.summary is not None:
+            return self._fill_own(self.summary)
         tables = s is not None and (s.comparisons or s.omnibus)
         self.sum_table.setVisible(bool(tables))
         self.sum_text.setVisible(not tables)
@@ -462,6 +520,7 @@ class ResultsView(QWidget):
                 self.head_title.setText("Not computed")
                 self.head_stat.setText("")
                 self._note(self.notes, s.error, "error")
+                self.sum_text.hide()            # the full text is in Full report
             if not text and message:            # only a hint: show it as a note, not as a report
                 self.sum_text.hide()
                 self._note(self.notes, message)
@@ -476,7 +535,12 @@ class ResultsView(QWidget):
         alt = s.settings.get("alternative") or "two-sided"
         chips.append((f"α {s.alpha:g} · {alt}", "Significance level and alternative hypothesis"))
         subj = s.settings.get("subject_col")
-        if subj:
+        from ..core import stats as _st
+        paired_used = (any(o.test.startswith(("Repeated", "Friedman")) for o in s.omnibus)
+                       or any(c.test in (_st.TTEST_LABELS["Paired t-test"],
+                                         _st.TTEST_LABELS["Wilcoxon signed-rank test (non-parametric)"])
+                              or c.test.startswith(("Paired", "Wilcoxon signed-rank tests")) for c in s.comparisons))
+        if subj and paired_used:          # only when a paired / repeated-measures test matched the values
             chips.append((f"Paired by {subj}", "Values are matched by this column"))
         if s.structure == "grouped":
             chips.append((f"Within each {s.x_label or s.x_col}", "Groups are compared within each category"))
@@ -487,6 +551,8 @@ class ResultsView(QWidget):
         self.chips.set(chips)
         for w in s.warnings:
             self._note(self.notes, w, "warning")
+        for h in self.hints:
+            self._hint(self.notes, h)
         for n in getattr(self, "notes_data", []):
             self._note(self.notes, n)
         for n in s.notes[:2]:
@@ -503,6 +569,62 @@ class ResultsView(QWidget):
             rows[-1] = (rows[-1], k)
         self.sum_table.fill(cols, rows)
         _p_tip(self.sum_table, s)
+
+    # summary of a graph type with its own analysis
+    def _clear_extra(self):
+        self._clear(self.extra_lay)
+        self.extra_tables = []
+        self.extra.hide()
+
+    def _fill_own(self, sm):
+        """Headline, chips, notes and tables of a summary.Summary."""
+        self.sum_table.hide()
+        self.sum_text.hide()
+        self.sum_left.show()
+        has_head = bool(sm.title or sm.kicker)
+        self.head_card.setVisible(has_head)
+        if has_head:
+            self.head_kicker.setText(sm.kicker)
+            title = sm.title
+            if sm.badge:
+                title += f"   {self._badge_html(sm.badge)}"
+            if sm.p is not None and _finite(sm.p):
+                title += f"   <span style='font-weight:400'>p {self._p_rel(sm.p, True)}</span>"
+            self.head_title.setText(title)
+            self.head_stat.setText(sm.stat)
+            self.head_stat.setVisible(bool(sm.stat))
+        self.chips.set(list(sm.chips))
+        for text, kind in sm.notes:
+            self._note(self.notes, text, kind)
+        for n in getattr(self, "notes_data", []):
+            self._note(self.notes, n)
+        for t in sm.tables:
+            if not t.rows:
+                continue
+            self.extra_lay.addWidget(_label(t.title, "resultKicker", False))
+            tab = Table()
+            rows = []
+            for cells in t.rows:
+                out = []
+                for (_, kind), c in zip(t.columns, cells):
+                    if isinstance(c, tuple):
+                        out.append(c)
+                    elif kind == "p" and isinstance(c, (int, float)):
+                        out.append((pval(c), c))
+                    elif kind == "num" and isinstance(c, (int, float)) and not isinstance(c, bool):
+                        out.append((num(c), c))
+                    else:
+                        out.append(("" if c is None else str(c), c))
+                rows.append((out, None))
+            tab.fill(t.columns, rows)
+            h = tab.horizontalHeader().height() + sum(tab.rowHeight(i) for i in range(tab.rowCount())) + 6
+            tab.setFixedHeight(min(h, 320))
+            self.extra_lay.addWidget(tab)
+            self.extra_tables.append((t.title, tab))
+            if t.note:
+                self.extra_lay.addWidget(_label(t.note, "muted"))
+        self.extra_lay.addStretch(1)
+        self.extra.setVisible(bool(self.extra_tables))
 
     def _headline(self, s):
         alpha = s.alpha
@@ -523,7 +645,15 @@ class ResultsView(QWidget):
             n_omni = sum(1 for o in main if o.p_value <= alpha)
             self.head_kicker.setText(f"{len(comps)} comparisons" + (f" · {len(main)} overall tests" if main else ""))
             self.head_title.setText(f"{sig} of {len(comps)} comparisons significant")
-            self.head_stat.setText(f"Overall tests significant in {n_omni} of {len(main)} categories" if main else "")
+            two_way = any(o.test.startswith("Two-way ANOVA") for o in main)
+            if not main:
+                self.head_stat.setText("")
+            elif two_way:          # the overall tests are the ANOVA terms, not categories
+                terms = [o.test.split("–", 1)[-1].split("(")[0].strip() for o in main if o.p_value <= alpha]
+                self.head_stat.setText("Two-way ANOVA: " + (", ".join(terms) + " significant" if terms
+                                                            else "no term significant"))
+            else:
+                self.head_stat.setText(f"Overall tests significant in {n_omni} of {len(main)} categories")
             return
         if comps:
             c = comps[0]
@@ -665,6 +795,16 @@ class ResultsView(QWidget):
 
     def copy_text(self):
         v = self.view()
+        if v == "Summary" and self.summary is not None:
+            sm = self.summary
+            out = [x for x in (sm.kicker, " ".join(x for x in (sm.title, sm.badge, f"p {self._p_rel(sm.p)}"
+                                                                if sm.p is not None and _finite(sm.p) else "") if x),
+                               sm.stat) if x]
+            if not out:                          # no headline: the notes say it all
+                out = [t for t, _ in sm.chips] + [t for t, _ in sm.notes]
+            for title, tab in self.extra_tables:
+                out += ["", title, tab.tsv()]
+            return "\n".join(out)
         if v == "Summary":
             if self.sum_table.isVisible() or (self.stats is not None and self.stats.comparisons):
                 head = "\n".join(x for x in (self.head_kicker.text(), _plain(self.head_title.text()),

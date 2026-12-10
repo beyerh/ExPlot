@@ -198,6 +198,8 @@ class PlotSpec:
     y2_color: str = "Spine, ticks and label"     # Y2_COLORS: axis coloured like its series
     star_scale: float = 1.2                      # stars / ns relative to the font size (ExPlot 0.8: 12 pt at 10 pt)
     error_col: str = ""                          # XY: column with precomputed SD / SEM per row
+    hide_x: bool = False                         # figure panels: X axis title and tick labels left out
+    hide_y: bool = False                         # (a neighbour in the figure shows the same axis)
     error_cols: dict = field(default_factory=dict)  # several Y columns: {Y column: its error column}
     tol_x_min: float = None                      # tolerance band only over this X range (and its mean)
     tol_x_max: float = None
@@ -285,7 +287,9 @@ class RenderResult:
     groups: list = field(default_factory=list)   # names that get a colour (for the colour editor)
     grouped: bool = True          # False: graph without groups (single colour)
     analysis: str = ""            # text results of histogram / heatmap / dual-axis graphs
+    rerun: object = None          # rerun(changes) -> StatsResult: the same analysis with changed settings
     notes: list = field(default_factory=list)
+    axes: dict = field(default_factory=dict)      # {"x"|"y": {"lim", "log", "label", "step"}}: numeric axes
 
 
 # ----------------------------------------------------------------------------
@@ -980,10 +984,10 @@ def _draw_brackets_(ax, result, data, x, value, hue, order, hue_order, spec):
     r = _marker_radius_pt(spec)
     text_h = spec.font_size * spec.star_scale
 
-    def layout(upp):
+    def layout(upp, f=1.0):
         """Bracket heights; sizes are in points (upp = data units per point), so the gaps
-        are the same on paper whatever the axis range."""
-        gap, tick, step = (r + 5) * upp, 3 * upp, (text_h + 4) * upp
+        are the same on paper whatever the axis range. f < 1 packs them tighter."""
+        gap, tick, step = (r + 5) * f * upp, 3 * f * upp, (text_h + 4) * f * upp
         tops, out, highest = dict(tops0), [], max(tops0.values())
         for a, b, sym, k in sorted(items, key=lambda t: (t[1] - t[0], t[0])):
             y = max(h for p, h in tops.items() if a - 1e-6 <= p <= b + 1e-6) + gap
@@ -994,20 +998,44 @@ def _draw_brackets_(ax, result, data, x, value, hue, order, hue_order, spec):
             highest = max(highest, y + step)
         return out, highest
 
-    upp = (fwd(ax.get_ylim()[1]) - ylo) / length or 1.0
-    for _ in range(3):      # the brackets raise the top of the axis, which changes units per point
+    top0 = fwd(ax.get_ylim()[1])
+    upp = (top0 - ylo) / length or 1.0
+    for _ in range(8):      # the brackets raise the top of the axis, which changes units per point
         out, highest = layout(upp)
-        upp = (max(highest, fwd(ax.get_ylim()[1])) - ylo) / length or 1.0
+        upp = (max(highest, top0) - ylo) / length or 1.0
     out, highest = layout(upp)
+    # The data keep at least a third of the axis. Brackets that need more room than that would
+    # squeeze the data to a line (the stack grows with the axis it raises): pack them tighter.
+    f = 1.0
+    data_top = max(max(tops0.values()), ylo + 1e-12)
+    upp_cap = max(top0 - ylo, (data_top - ylo) * 5) / length
+    if upp > upp_cap * 1.001:
+        upp = upp_cap
+        full_pt = (layout(upp)[1] - data_top) / upp           # room the brackets need, in points
+        room_pt = length - (data_top - ylo) / upp
+        f = max(0.05, room_pt / full_pt)
+        for _ in range(20):
+            out, highest = layout(upp, f)
+            if highest <= ylo + length * upp * 1.001:
+                break
+            f *= 0.93
+        if f < 0.65:                                          # the stars shrink: say so
+            need_in = math.ceil(1.5 * full_pt / 72 * 4) / 4   # brackets in the upper two thirds
+            result.notes.append(
+                f"{len(items)} significance brackets do not fit on a graph {length / 72:g} in tall, so they "
+                f"are drawn smaller. Make the graph about {need_in:g} in tall (Graph › Size), compare each "
+                f"group with a control, or show fewer comparisons.")
+    size = text_h * min(1.0, max(f / 0.65, 0.45))   # first the spacing tightens, then the stars shrink
     for a, b, sym, y, tick, u, k in out:
         line, = ax.plot([a, a, b, b], [inv(y - tick), inv(y), inv(y), inv(y - tick)], color="black",
-                        linewidth=spec.line_width, clip_on=False, zorder=25)
-        label = ax.text((a + b) / 2, inv(y + (1 if sym != "ns" else 2) * u), sym, ha="center",
-                        va="bottom", fontsize=text_h, zorder=25)
+                        linewidth=spec.line_width * min(1.0, max(f / 0.65, 0.5)), clip_on=False, zorder=25)
+        label = ax.text((a + b) / 2, inv(y + (1 if sym != "ns" else 2) * u * f), sym, ha="center",
+                        va="bottom", fontsize=size, zorder=25)
         for artist in (line, label):
             artist.explot_comparison = k        # which comparison (Results table row) it shows
     ylo_, yhi = ax.get_ylim()
     ax.set_ylim(ylo_, max(yhi, inv(highest)))
+    _thin_ticks(ax, spec)
 
 
 def _keep_tick_step(ax, spec):
@@ -1028,6 +1056,21 @@ def _keep_tick_step(ax, spec):
     ticks = MaxNLocator(nbins=nbins, steps=[1, 2, 2.5, 5, 10]).tick_values(min(lo, hi), max(lo, hi))
     if len(ticks) > 1:
         axis.set_major_locator(MultipleLocator(float(ticks[1] - ticks[0])))
+
+
+def _thin_ticks(ax, spec):
+    """After the brackets raised the axis: if the kept tick interval now gives more labels than
+    fit, let matplotlib choose again."""
+    from matplotlib.ticker import MaxNLocator, MultipleLocator
+    axis = _real(ax).xaxis if spec.horizontal else _real(ax).yaxis
+    loc = axis.get_major_locator()
+    if spec.y_step or not isinstance(loc, MultipleLocator):
+        return
+    lo, hi = sorted(axis.get_view_interval())
+    label = spec.font_size * style_of(spec)["text"]
+    fit = max(2, int(_value_length_pt(spec) / (label * 1.6)))
+    if len(loc.tick_values(lo, hi)) > fit:
+        axis.set_major_locator(MaxNLocator(nbins=max(1, fit - 1), steps=[1, 2, 2.5, 5, 10]))
 
 
 def _value_length_pt(spec):
@@ -1308,7 +1351,35 @@ def _histogram(ax, data, x, value, hue, spec):
         lines.append(r)
     lines += ["", "  Normality tests: p < 0.05 suggests the data are not normally distributed. With small n they",
               "  have little power, with large n they flag trivial deviations: also look at the histogram."]
-    return names, "\n".join(lines) + "\n"
+    from .summary import Report, Summary, Table
+    nrows = [_normality_data(g, v) for g, v in groups if len(v)]
+    sm = Summary(kicker=f"Frequency distribution · {len(edges) - 1} bins of {edges[1] - edges[0]:.4g}",
+                 title=f"Distribution of {value}")
+    alpha = float(spec.stats_settings.get("alpha_level", 0.05))
+    flagged = [r_[0] for r_ in nrows if r_[7] is not None and r_[7] <= alpha]
+    sm.stat = ("Shapiro-Wilk p ≤ %g: " % alpha + ", ".join(flagged)) if flagged else \
+        "No group departs from a normal distribution (Shapiro-Wilk)" if nrows else ""
+    sm.tables.append(Table("Descriptives and normality", [
+        ("Group", "text"), ("n", "num"), ("Mean", "num"), ("SD", "num"), ("Median", "num"), ("Skew", "num"),
+        ("Shapiro-Wilk W", "num"), ("p", "p"), ("D'Agostino K²", "num"), ("p ", "p")], nrows,
+        "D'Agostino-Pearson needs n ≥ 20; Shapiro-Wilk n ≥ 3."))
+    sm.notes.append(("Normality tests: p < 0.05 suggests the data are not normally distributed. With small n "
+                     "they have little power, with large n they flag trivial deviations: also look at the "
+                     "histogram.", "info"))
+    return names, Report("\n".join(lines) + "\n", sm)
+
+
+def _normality_data(g, v):
+    """[group, n, mean, SD, median, skew, W, p, K², p] (None where n is too small)."""
+    n = len(v)
+    w = pw = k2 = pk = None
+    if n >= 3:
+        w, pw = (float(x) for x in sstats.shapiro(v))
+    if n >= 20:
+        k2, pk = (float(x) for x in sstats.normaltest(v))
+    return [str(g) if g is not None else "All values", n, float(np.mean(v)),
+            float(np.std(v, ddof=1)) if n > 1 else None, float(np.median(v)),
+            float(sstats.skew(v)) if n > 2 else None, w, pw, k2, pk]
 
 
 def _normality(g, v):
@@ -1343,6 +1414,7 @@ def _heatmap(fig, ax, df, data, x, value, hue, spec):
         label = "Spearman ρ" if method == "spearman" else "Pearson r"
         lines += [f"{label} correlation matrix (pairwise complete observations)", ""]
         test = sstats.spearmanr if method == "spearman" else sstats.pearsonr
+        corr_rows = []
         lines.append(f"  {'Pair':<34}{'n':>5}{label.split()[1]:>9}{'p':>12}")
         for a_i, a in enumerate(cols):
             for b in cols[a_i + 1:]:
@@ -1350,8 +1422,20 @@ def _heatmap(fig, ax, df, data, x, value, hue, spec):
                 if len(pair) > 2:
                     r, p = test(pair[a], pair[b])
                     lines.append(f"  {(str(a) + ' – ' + str(b))[:33]:<34}{len(pair):>5}{r:>9.3f}{st.format_p(p):>12}")
+                    corr_rows.append([f"{a} – {b}", len(pair), float(r), float(p)])
         lines += ["", "  p-values are not corrected for the number of pairs."]
         fmt = ".2f"
+        from .summary import Summary, Table
+        sym = label.split()[1]
+        strongest = max(corr_rows, key=lambda t: abs(t[2])) if corr_rows else None
+        heat_sm = Summary(kicker=f"{label} · {len(cols)} columns · {len(corr_rows)} pairs",
+                          title=f"Strongest: {strongest[0]}, {sym} = {strongest[2]:.3f}" if strongest
+                          else "Correlation matrix", p=strongest[3] if strongest else None,
+                          notes=[("p-values are not corrected for the number of pairs; with many pairs some "
+                                  "are small by chance.", "warning")])
+        heat_sm.tables.append(Table("Pairs", [("Pair", "text"), ("n", "num"), (sym, "num"), ("p", "p")],
+                                    sorted(corr_rows, key=lambda t: -abs(t[2])),
+                                    "p-values are not corrected for the number of pairs."))
     else:
         cols_key = hue if hue else None
         agg = {"Mean": "mean", "Median": "median", "Sum": "sum", "Count": "count"}.get(spec.heat_agg, "mean")
@@ -1369,6 +1453,14 @@ def _heatmap(fig, ax, df, data, x, value, hue, spec):
             label, center = f"Z-score of {spec.heat_agg.lower()} {value} ({'rows' if axis == 1 else 'columns'})", 0
         lines += [f"Heatmap of {label.lower()}", f"  rows: {x}" + (f", columns: {hue}" if hue else ""),
                   f"  {mat.shape[0]} × {mat.shape[1]} cells, {int(mat.isna().sum().sum())} empty"]
+        from .summary import Summary
+        empty = int(mat.isna().sum().sum())
+        heat_sm = Summary(kicker="Heatmap", title=f"{label}",
+                          stat=f"{mat.shape[0]} × {mat.shape[1]} cells · rows: {x}" + (f", columns: {hue}" if hue
+                                                                                      else "")
+                          + (f" · {empty} empty" if empty else ""),
+                          notes=[("A heatmap shows values; it runs no statistical test. Compare groups with a "
+                                  "bar, box or scatter dot graph.", "info")])
         fmt = ".3g"
     if spec.heat_cluster and min(mat.shape) > 2 and not mat.isna().any().any():
         from scipy.cluster.hierarchy import leaves_list, linkage
@@ -1376,6 +1468,7 @@ def _heatmap(fig, ax, df, data, x, value, hue, spec):
         cols_o = leaves_list(linkage(mat.to_numpy(float).T, "average"))
         mat = mat.iloc[rows, cols_o]
         lines.append("  Rows and columns ordered by hierarchical clustering (average linkage, Euclidean).")
+        heat_sm.chips.append(("Clustered rows and columns", "Hierarchical clustering, average linkage, Euclidean"))
     cmap = spec.heat_cmap.split(" ")[0]
     if center is not None and "diverging" not in spec.heat_cmap:
         cmap = "RdBu_r"
@@ -1403,6 +1496,8 @@ def _heatmap(fig, ax, df, data, x, value, hue, spec):
     if spec.heat_annotate and not annotate:
         lines.append("  Values are not shown in the cells: they do not fit (make the graph wider or show "
                      "fewer columns).")
+        heat_sm.notes.append(("Values are not shown in the cells: they do not fit (make the graph wider or show "
+                              "fewer columns).", "warning"))
     sns.heatmap(mat, ax=ax, cmap=cmap, vmin=vmin, vmax=vmax, center=center,
                 annot=annotate, fmt=fmt,
                 annot_kws={"fontsize": annot_size}, linewidths=0.5, linecolor="white",
@@ -1417,7 +1512,8 @@ def _heatmap(fig, ax, df, data, x, value, hue, spec):
         lab.set_ha("right")
     ax.collections[0].colorbar.ax.tick_params(labelsize=spec.font_size * 0.8)
     ax.collections[0].colorbar.ax.yaxis.label.set_size(spec.font_size * 0.85)
-    return "\n".join(lines) + "\n"
+    from .summary import Report
+    return Report("\n".join(lines) + "\n", heat_sm)
 
 
 # ----------------------------------------------------------------------------
@@ -1543,7 +1639,14 @@ def _dual(fig, ax, data, x, value, hue, spec):
             [str(g) for g in levels], None)
     note = ("Two Y axes: each series has its own scale, so heights cannot be compared between the axes. "
             f"Right axis: {', '.join(map(str, right))}.\n")
-    return list(levels), note + "".join(f"Note: {n}\n" for n in notes)
+    from .summary import Report, Summary
+    left_names = [str(g) for g in levels if g not in right]
+    sm = Summary(chips=[(f"Left axis: {', '.join(left_names)}", "Series on the left Y axis"),
+                        (f"Right axis: {', '.join(map(str, right))}", "Series on the right Y axis")],
+                 notes=[("Two Y axes: each series has its own scale, so heights cannot be compared between the "
+                         "axes. A graph with two Y axes runs no statistical test.", "info")]
+                 + [(n, "warning") for n in notes])
+    return list(levels), Report(note + "".join(f"Note: {n}\n" for n in notes), sm)
 
 
 # ----------------------------------------------------------------------------
@@ -1610,6 +1713,10 @@ def render(df, spec, fig, models=None, placement=None):
             settings = {**settings, "subject_col": spec.replicate}
         else:
             result.groups = _categorical(ax, data, x, value, hue, spec, order, hue_order)
+            if spec.replicate and spec.replicate in data.columns and spec.replicate not in (x, value, hue) and (
+                    settings.get("test_type") in st.PAIRED_TWO_SAMPLE
+                    or settings.get("anova_type") in st.REPEATED_OMNIBUS):
+                settings = {**settings, "subject_col": spec.replicate}     # match paired values by ID
         _axes(ax, spec, xy=False)
         ref_test = _reference_test(spec, data, x, hue, superplot)
         if spec.stats and ref_test is not None:
@@ -1621,9 +1728,12 @@ def render(df, spec, fig, models=None, placement=None):
                 alternative=spec.stats_settings.get("alternative", "two-sided"))
             _draw_brackets(ax, result.stats, data, x, value, hue, order, hue_order, spec)
         elif spec.stats:
-            result.stats = st.calculate_statistics(
-                stats_data, x, value, hue, settings=settings, x_order=order, hue_order=hue_order,
-                value_label=plain(spec.y_label) or value, x_label=plain(spec.x_label) or x, hue_label=hue)
+            def run_stats(changes=None, _d=stats_data, _s=settings):
+                return st.calculate_statistics(
+                    _d, x, value, hue, settings={**_s, **(changes or {})}, x_order=order, hue_order=hue_order,
+                    value_label=plain(spec.y_label) or value, x_label=plain(spec.x_label) or x, hue_label=hue)
+            result.stats = run_stats()
+            result.rerun = run_stats
             if superplot:
                 n_rep = stats_data[spec.replicate].nunique()
                 result.stats.notes.insert(0, (
@@ -1647,6 +1757,7 @@ def render(df, spec, fig, models=None, placement=None):
         getattr(ax, "_after_style", lambda: None)()
     elif spec.title:
         ax.set_title(spec.title, fontsize=spec.font_size * 1.1, fontweight="bold", pad=10)
+    result.axes = axis_info(ax, spec)
     result.size, result.anchor = fit_plot_area(fig, ax, spec, placement)
     return result
 
@@ -1665,6 +1776,7 @@ def _own_kind(fig, ax, df, spec, result, placement):
         result.groups, result.analysis = estimation.draw(ax, df, spec)
         result.grouped = False
     _style(ax, spec)            # estimation styles its difference axes itself
+    result.axes = axis_info(ax, spec)
     result.size, result.anchor = fit_plot_area(fig, ax, spec, placement)
     return result
 
@@ -1880,11 +1992,41 @@ def _bottom_legend(main):
     leg.set_bbox_to_anchor((0.5, y), transform=main.transAxes)
 
 
+def axis_info(ax, spec):
+    """The numeric axes of a graph, for a figure that gives several panels one range: limits, log scale,
+    title and tick step.  Graphs whose axes cannot be shared (heatmaps, two Y axes, broken or lying axes,
+    estimation plots) give none; category axes are left out."""
+    if spec.kind in ("Heatmap", "XY two Y axes", "Estimation") or spec.y_break or spec.horizontal:
+        return {}
+
+    def one(lim, scale, label, ticks):
+        lo, hi = sorted(float(v) for v in lim)
+        log = scale == "log"
+        t = [v for v in ticks if lo - 1e-9 * abs(hi - lo) <= v <= hi + 1e-9 * abs(hi - lo)]
+        step = float(np.median(np.diff(t))) if len(t) > 1 and not log else None
+        return {"lim": (lo, hi), "log": log, "label": label, "step": step}
+
+    out = {"y": one(ax.get_ylim(), ax.get_yscale(), ax.get_ylabel(), ax.get_yticks())}
+    if spec.kind not in CATEGORICAL + ("Contingency",):
+        out["x"] = one(ax.get_xlim(), ax.get_xscale(), ax.get_xlabel(), ax.get_xticks())
+    return out
+
+
+def _hide_shared(main, spec):
+    if spec.hide_y:
+        main.set_ylabel("")
+        main.tick_params(axis="y", which="both", labelleft=False)
+    if spec.hide_x:
+        main.set_xlabel("")
+        main.tick_params(axis="x", which="both", labelbottom=False)
+
+
 def fit_plot_area(fig, main, spec, placement=None):
     """The plot area is exactly spec.width × spec.height inches; the figure grows around it for tick
     labels, axis titles, legend, brackets and colour bar.  For a panel of a figure layout,
     ``placement`` = (box_w, box_h, x, y) gives the panel's box and where the plot area goes in it."""
     from matplotlib.figure import Figure
+    _hide_shared(main, spec)
     w, h = spec.width, spec.height
     if placement is not None:
         bw, bh, x, y = placement

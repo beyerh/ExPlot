@@ -172,6 +172,13 @@ heatmap, contingency table, Kaplan–Meier survival and estimation plots.
   each vs control
 - Comparisons: all pairs, each vs control, or only the pairs you choose
 - Grouped data: separate tests per category with Holm-Šídák correction, or two-way ANOVA with Šídák
+- **Which test?** asks a few questions about your experiment (independent or paired, which
+  comparisons, grouped data, means or ranks), shows what it sees in your data, and sets the tests;
+  the statistics guide with every test explained is one click away
+- Hints in the results when something in the data speaks against the chosen test, for example
+  unequal spread with an equal-variance test, a rank test that cannot reach significance with so
+  few values, or grouped data where a two-way ANOVA would reach other conclusions; one click
+  applies the suggestion (Undo takes it back)
 - Significance brackets or stars on the graph (`*` ≤ 0.05, `**` ≤ 0.01, `***` ≤ 0.001,
   `****` ≤ 0.0001), with the full report (statistics, df, differences with 95% CI, effect sizes)
   in the results
@@ -252,7 +259,7 @@ app with `python run.py --self-test`. How the code is organised is described in
 ## Citing ExPlot
 
 *Help › Methods and citation text* gives a citation with the versions of the libraries ExPlot uses.
-Please also name the statistical tests you used (e.g. Welch's ANOVA with Games-Howell comparisons).
+Please also name the statistical tests you used (e.g. Welch's ANOVA with Tamhane's T2 comparisons).
 
 ExPlot is built on NumPy, SciPy, pandas, matplotlib, seaborn, statsmodels, scikit-posthocs and
 PySide6.

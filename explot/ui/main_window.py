@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from .. import models as model_lib
 from .. import plotting
-from .. import defaults, legacy, project
+from .. import advice, defaults, legacy, project
 from .. import settings as settings_lib
 from .. import state as state_lib
 from .. import transform
@@ -369,10 +369,13 @@ class MainWindow(QMainWindow):
                                ("Gallery", 3, "All graphs of the project side by side; click one to edit it (Ctrl+3)")):
             b = QToolButton(text=text, checkable=True, objectName="segment")
             b.setToolTip(tip)
-            b.clicked.connect(lambda _=False, idx=idx: self._go_view(idx))
+            # toggled, not clicked: an accessibility press (VoiceOver) toggles the button without a click
+            b.toggled.connect(lambda on, idx=idx: self._view_toggled(idx, on))
             vb.addWidget(b)
             self.view_buttons[idx] = b
+        self.view_buttons[0].blockSignals(True)
         self.view_buttons[0].setChecked(True)
+        self.view_buttons[0].blockSignals(False)
         self.copy_table_btn = QPushButton("Copy table")
         self.copy_table_btn.setToolTip("Copy the data (or the selected cells) to paste into Excel, Prism or "
                                        "Numbers. Type into cells to change them, Ctrl+V pastes, Delete clears; "
@@ -397,7 +400,7 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(w)
         lay.addStretch(2)
         title = QLabel("ExPlot", objectName="heading", alignment=Qt.AlignCenter)
-        sub = QLabel("Publication-ready graphs, statistics and curve fitting for experimental data.",
+        sub = QLabel("Graphs, statistics and curve fitting for experimental data.",
                      objectName="muted", alignment=Qt.AlignCenter)
         row = QHBoxLayout()
         row.addStretch(1)
@@ -496,7 +499,7 @@ class MainWindow(QMainWindow):
 
         self.stats_panel = StatsPanel()
         self.stats_panel.changed.connect(self.schedule)
-        self.stats_panel.guide_requested.connect(self.show_guide)
+        self.stats_panel.guide_requested.connect(self.show_wizard)
         self.fit_panel = FitPanel(self.models)
         self.fit_panel.changed.connect(self.schedule)
         self.fit_panel.estimate_requested.connect(self.estimate_starts)
@@ -540,6 +543,7 @@ class MainWindow(QMainWindow):
         self.results = ResultsView()
         self.results.export_requested.connect(lambda _fit: self.export_stats())
         self.results.comparison_selected.connect(self._comparison_selected)
+        self.results.hint_applied.connect(self.apply_stats_advice)
         body = self.results
         self.results_dock = self._dock("Results", body, Qt.BottomDockWidgetArea, "resultsDock")
         self._hidden_for_figure = None
@@ -692,6 +696,8 @@ class MainWindow(QMainWindow):
                 fresh.deleteLater()
             self._apply_default_style()
             self.graph_panel.kind.setCurrentText(prefs.get(self.settings, "start_kind"))
+        if not clean:                        # which groups to compare belongs to one data set too
+            self.stats_panel.apply({"comparisons": st.COMPARE_ALL})
         self.process_panel.set_state({})     # normalisation belongs to one data set: never carried over
         self.graph_panel.x_order.set_state(None)     # so do category order and names
         self.graph_panel.group_order.set_state(None)
@@ -1126,6 +1132,15 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Made '{g['name']}' for {sheet}: check the columns in Format › Data.", 6000)
         return out
 
+    def _view_toggled(self, index, on):
+        if on and self.tabs.currentIndex() != index:
+            self._go_view(index)
+        elif not on and self.tabs.currentIndex() == index:
+            b = self.view_buttons[index]                 # the active view stays checked
+            b.blockSignals(True)
+            b.setChecked(True)
+            b.blockSignals(False)
+
     def _go_view(self, index):
         """0 graph, 1 data table, 2 figure, 3 gallery of all graphs."""
         if index != 2:
@@ -1382,7 +1397,10 @@ class MainWindow(QMainWindow):
         self.results.set_results(stats=r.stats, stats_text=stats_text,
                                  fit=r.fit_report, fit_text=r.fit_text if r.fit_report is not None else "",
                                  notes=r.notes, message=message,
-                                 level=fitting.parse_level(self.fit_panel.level.currentText()))
+                                 level=fitting.parse_level(self.fit_panel.level.currentText()),
+                                 summary=getattr(r.analysis, "summary", None),
+                                 hints=advice.hints(r.stats, r.rerun, self._design(spec))
+                                 if r.stats is not None else ())
 
     def _comparison_selected(self, index):
         if self.tabs.currentIndex() != 0:
@@ -1417,7 +1435,7 @@ class MainWindow(QMainWindow):
         self.columns_form.setRowVisible(self.rep_col, kind not in ("Contingency", "Survival"))
         self.columns_form.setRowVisible(self.err_row, kind == "XY")
         ys = sum(self.y_cols.item(i).checkState() == Qt.Checked for i in range(self.y_cols.count()))
-        self.err_each.setVisible(ys > 1)
+        self.err_each.setVisible(kind == "XY" and ys > 1)   # its row is hidden for other graph types
         self.err_col.setEnabled(ys <= 1)
         stats_why = "" if kind in plotting.CATEGORICAL else {
             "XY": "Statistics compare groups of values: use a bar, box, violin or scatter dot graph. For XY "
@@ -1762,14 +1780,14 @@ class MainWindow(QMainWindow):
         if self.draft:
             st_ = self.full_state()
             if self._draft_base is None:
-                self._draft_base = st_          # the draft as first drawn
-                return
-            self.reset_btn.setVisible(self.draft_changed())
-            if st_ == self._draft_base:
-                return
-            if not self.history or self.history[-1][:2] != (self.current_sheet, None) or \
-                    self.history[-1][2] != st_:
-                self.mark_dirty()               # the sheet's preview was edited (it is saved with the project)
+                self._draft_base = st_          # the draft as first drawn: also the first undo step
+            else:
+                self.reset_btn.setVisible(self.draft_changed())
+                if st_ == self._draft_base and self.history and self.history[-1][:2] == (self.current_sheet, None):
+                    pass                        # back to the preview as drawn: still recorded for redo/undo
+                elif not self.history or self.history[-1][:2] != (self.current_sheet, None) or \
+                        self.history[-1][2] != st_:
+                    self.mark_dirty()           # the sheet's preview was edited (it is saved with the project)
         g = self.current_graph()
         if g is not None:
             kind = self.kind.currentText()
@@ -2035,6 +2053,44 @@ class MainWindow(QMainWindow):
         self.format_tabs.setMinimumWidth(need + bar)
         self.navigator.setMinimumWidth(200)
 
+    def _graph_data(self, spec):
+        """{"df", "x", "value", "hue", "replicate"} of a categorical graph with one Y column, else {}."""
+        if self.df is None or spec.kind not in plotting.CATEGORICAL or len(spec.y or []) != 1:
+            return {}
+        return {"df": self.df, "x": spec.x, "value": spec.y[0], "hue": spec.group or None,
+                "replicate": spec.replicate or None}
+
+    def _design(self, spec):
+        d = self._graph_data(spec)
+        try:
+            dz = advice.design(d["df"], d["x"], d["value"], d["hue"], d["replicate"]) if d else None
+        except Exception:           # advice must never break drawing
+            return None
+        return dz if dz is not None and dz.in_every_group else None
+
+    def apply_stats_advice(self, changes):
+        """A hint's or the test wizard's settings: shown in Format › Statistics, then drawn. 'kind' and
+        'replicate' are graph settings (Format › Graph / Data)."""
+        changes = dict(changes)
+        kind, rep = changes.pop("kind", None), changes.pop("replicate", None)
+        if rep and self.rep_col.findText(rep) >= 0:
+            self.rep_col.setCurrentText(rep)
+        if kind and self.kind.findText(kind) >= 0:
+            self.kind.setCurrentText(kind)
+        self.stats_panel.apply(changes)
+        self.format_tabs.setCurrentWidget(self.stats_page)
+        self.statusBar().showMessage("Statistics settings changed (Edit › Undo to go back).", 6000)
+
+    def show_wizard(self):
+        from .help_dialogs import TestWizard
+        r = self.last_result
+        stats = r.stats if r is not None else None
+        data = self._graph_data(self.spec()) if self.df is not None else {}
+        dlg = TestWizard(self, stats, self.stats_panel.settings(), list(self.stats_panel._groups), data)
+        dlg.guide_requested.connect(lambda: self.show_guide("Choosing a test"))
+        if dlg.exec() and dlg.result_settings:
+            self.apply_stats_advice(dlg.result_settings)
+
     def show_guide(self, tab=None):
         from .help_dialogs import GuideDialog
         GuideDialog(self, tab if isinstance(tab, str) else None).exec()
@@ -2113,7 +2169,7 @@ class MainWindow(QMainWindow):
         from .. import __version__
         from ..updates import pretty
         QMessageBox.about(self, "About ExPlot",
-                          f"<b>ExPlot</b> {pretty(__version__)}<br><br>Publication-ready graphs, statistics and curve "
+                          f"<b>ExPlot</b> {pretty(__version__)}<br><br>Graphs, statistics and curve "
                           "fitting for experimental data.<br><br>"
                           "<a href='https://github.com/beyerh/ExPlot'>github.com/beyerh/ExPlot</a>")
 

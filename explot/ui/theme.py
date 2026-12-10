@@ -46,6 +46,7 @@ ICONS = {
     "chevron-down": "M6 9l6 6 6-6",
     "chevron-right": "M9 6l6 6-6 6",
     "chevron-up": "M6 15l6-6 6 6",
+    "chevron-left": "M15 6l-6 6 6 6",
     "check": "M5 12.5l4.5 4.5L19 7.5",
 }
 FILLED = {"appearance": "M12 3a9 9 0 0 1 0 18z"}
@@ -122,6 +123,8 @@ def apply_theme(app, appearance="Light"):
     app.setPalette(pal)
     down, right, up = (icon_file(n, c["muted"], 2.2) for n in ("chevron-down", "chevron-right", "chevron-up"))
     check = icon_file("check", "#FFFFFF", 3)
+    left = icon_file("chevron-left", c["text"], 2.2)
+    right_dark = icon_file("chevron-right", c["text"], 2.2)
     app.setStyleSheet(f"""
         * {{ outline: 0; }}
         QWidget {{ font-size: 13px; }}
@@ -217,9 +220,14 @@ def apply_theme(app, appearance="Light"):
         /* tabs: underline */
         QTabWidget::pane {{ border: none; border-top: 1px solid {c['border']}; top: -1px; }}
         QTabBar {{ qproperty-drawBase: 0; }}
-        QTabBar::tab {{ font-size: 13px; padding: 7px 14px 6px 14px; margin-right: 4px; border: none;
+        QTabBar::tab {{ font-size: 13px; padding: 7px 11px 6px 11px; margin-right: 2px; border: none;
                      border-bottom: 2px solid transparent; color: {c['muted']}; background: transparent; }}
         QTabBar::tab:hover {{ color: {c['text']}; }}
+        QTabBar QToolButton {{ border: none; border-radius: 0; background: {c['window']}; width: 18px; padding: 0; }}
+        QTabBar QToolButton:hover {{ background: {c['hover']}; }}
+        QTabBar QToolButton::left-arrow {{ image: url({left}); width: 12px; height: 12px; }}
+        QTabBar QToolButton::right-arrow {{ image: url({right_dark}); width: 12px; height: 12px; }}
+        QTabBar QToolButton:disabled {{ background: {c['window']}; }}
         QTabBar::tab:selected {{ color: {c['text']}; border-bottom: 2px solid {c['accent']}; font-weight: 600; }}
 
         QScrollArea#page, QWidget#pageBody {{ background: {c['page']}; border: none; }}
@@ -260,6 +268,13 @@ def apply_theme(app, appearance="Light"):
                      border: none; border-bottom: 1px solid {c['border']}; padding: 3px 6px; font-size: 11px; }}
         QTableWidget#resultTable::item {{ padding: 0 6px; border-bottom: 1px solid {c['alt']}; }}
         QFrame#editBanner {{ background: {c['base']}; border-bottom: 2px solid {c['accent']}; }}
+        QFrame#hintNote {{ background: {c['base']}; border: 1px solid {c['border']};
+                          border-left: 3px solid {c['accent']}; border-radius: 5px; }}
+        QFrame#hintWarn {{ background: {c['warn_bg']}; border: none; border-left: 3px solid {c['warn_text']};
+                          border-radius: 5px; }}
+        QLabel#hintText {{ color: {c['text']}; font-size: 11px; background: transparent; }}
+        QFrame#hintWarn QLabel#hintText {{ color: {c['warn_text']}; }}
+        QPushButton#hintButton {{ font-size: 11px; padding: 2px 10px; }}
     """)
     return name
 

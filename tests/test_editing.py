@@ -126,6 +126,19 @@ def test_sheets_unsaved_changes_and_autosave():
     w.save_project()
     assert not auto.exists()
     _close(w)
+def test_copied_svg_uses_a_pixel_grid_at_the_same_size():
+    import re
+    from matplotlib.figure import Figure
+    from explot.ui import clipboard
+    fig = Figure(figsize=(2, 1))
+    fig.add_subplot().plot([1, 2])
+    svg = clipboard.px_units(clipboard.render(fig, "svg")).decode()
+    tag = re.search(r"<svg\b[^>]*>", svg).group(0)
+    assert 'width="144pt"' in tag and 'height="72pt"' in tag and 'viewBox="0 0 192 96"' in tag
+    assert svg.rstrip().endswith("</g>\n</svg>") and svg.count("<g transform=\"scale(1.33") == 1
+    assert clipboard.px_units(b"<svg/>") == b"<svg/>"            # anything else: unchanged
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

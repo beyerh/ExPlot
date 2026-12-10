@@ -30,6 +30,23 @@ def test_number_formatting():
     assert rv.df_text(2, 17.69) == "2, 17.7" and rv.df_text(float("nan")) == ""
 
 
+def test_empty_at_start_and_paired_chip_only_when_paired():
+    from explot.core import stats as st
+    v = rv.ResultsView()
+    assert not v.head_card.isVisibleTo(v) and not v.export_btn.isEnabled()
+    subj = np.tile(np.arange(10), 3)
+    df = _three().assign(s=subj)
+    from PySide6.QtWidgets import QLabel
+    chips = lambda: [w.text() for w in v.chips.findChildren(QLabel) if w.isVisibleTo(v)]  # noqa: E731
+    for anova, want in (("Welch's ANOVA", False), (st.REPEATED_OMNIBUS and "Repeated measures ANOVA", True)):
+        res = st.calculate_statistics(df, "g", "v", settings={"anova_type": anova, "subject_col": "s",
+                                                              "posthoc_type": st.PAIRED_POSTHOC
+                                                              if want else "Tamhane's T2"})
+        v.set_results(stats=res, stats_text=res.report())
+        assert any(t.startswith("Paired by") for t in chips()) is want, (anova, chips())
+    assert v.export_btn.isEnabled()
+
+
 def test_summary_tables_and_copy():
     df = _three()
     res = render(df, PlotSpec(kind="Bar", x="g", y=["v"], stats=True), Figure())
@@ -77,6 +94,39 @@ def test_text_only_and_fit():
     v.show_view("Curve fit")
     assert v.param_table.rowCount() == 4 and v.good_table.rowCount() == 1
     assert "Parameter" in v.copy_text()
+
+
+def test_own_analysis_summaries_of_every_graph_type():
+    """Contingency, survival, estimation, histogram, heatmap and two Y axes show cards and tables, not text."""
+    from explot import plotting
+    book = pd.read_excel(os.path.join(os.path.dirname(__file__), "..", "sample_data", "example_data.xlsx"),
+                         sheet_name=None)
+    cases = {
+        "Contingency_Embryos": dict(kind="Contingency", x="Treatment", group="Phenotype"),
+        "Survival_Lifespan": dict(kind="Survival", x="Days", y=["Death"], group="Genotype"),
+        "Estimation_Paired": dict(kind="Estimation", x="Treatment", y=["Cell area (um2)"]),
+        "Histogram_Grouped": None, "Heatmap_Corr": None, "DualAxis_Columns": None,
+    }
+    from explot.guess import guess
+    v = rv.ResultsView()
+    for sheet, kw in cases.items():
+        df = book[sheet]
+        if kw is None:
+            g = guess(df)
+            kw = dict(kind=g["kind"], x=g["x"], y=g["y"], group=g["group"] or "", heat_mode=g["heat_mode"] or
+                      "Mean per X and group", y2_series=g["y2"])
+        kw = {k: v_ for k, v_ in kw.items() if v_ is not None}
+        spec = PlotSpec(**kw)
+        r = render(df, spec, Figure())
+        sm = getattr(r.analysis, "summary", None)
+        assert sm is not None and str(r.analysis), sheet
+        v.set_results(stats=None, stats_text=r.analysis, summary=sm)
+        assert v.view() == "Summary" and not v.sum_text.isVisibleTo(v), sheet
+        assert sm.tables or sm.notes, sheet
+        assert v.copy_text().strip(), sheet
+    sm = render(book["Survival_Lifespan"], PlotSpec(kind="Survival", x="Days", y=["Death"], group="Genotype"),
+                Figure()).analysis.summary
+    assert sm.p is not None and sm.badge and [t.title for t in sm.tables][0] == "Median survival"
 
 
 if __name__ == "__main__":

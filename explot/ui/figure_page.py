@@ -113,7 +113,7 @@ class FigurePage(QWidget):
         self.font_size = QDoubleSpinBox(minimum=5, maximum=16, singleStep=0.5, value=8, suffix=" pt")
         self.letters = combo(L.LETTER_STYLES)
         self.letter_size = QDoubleSpinBox(minimum=6, maximum=24, singleStep=1, value=12, suffix=" pt")
-        self.letter_bold = QCheckBox("Bold letters", checked=True)
+        self.letter_bold = QCheckBox("Bold letters", checked=False)
         form.addRow("Fit within", self.width_preset)
         form.addRow("", self.width)
         form.addRow("Columns", self.columns)
@@ -137,6 +137,26 @@ class FigurePage(QWidget):
         form.addRow("", self.letter_bold)
         form.addRow(muted("Every panel uses this font and size, as journals ask. Graphs keep their plot-area "
                           "size (or the one above) and are never scaled."))
+        sl.addWidget(box)
+
+        box, form = form_box("Consistent panels")
+        self.same_y = combo(L.SAME_Y)
+        self.same_y.setToolTip("Give the Y axes one range and tick step, so the panels can be compared by eye.")
+        self.same_x = combo(L.SAME_X)
+        self.same_x.setToolTip("Give the X axes one range and tick step (numeric X axes only, e.g. XY graphs "
+                               "and survival curves; category axes keep theirs).")
+        self.share_labels = QCheckBox("Label shared axes once", checked=True)
+        self.share_labels.setToolTip("A panel whose neighbour on the left (Y) or below (X) shows the same axis "
+                                     "leaves out its axis title and tick labels. This saves space.")
+        self.same_colours = QCheckBox("Same colour for a group in every panel", checked=True)
+        self.same_colours.setToolTip("A group (e.g. 'Vehicle') gets the colour it has in the first panel that "
+                                     "shows it, in every panel; other groups get colours not used yet.")
+        form.addRow("Same Y range", self.same_y)
+        form.addRow("Same X range", self.same_x)
+        form.addRow("", self.share_labels)
+        form.addRow("", self.same_colours)
+        form.addRow(muted("Only axes that show the same quantity are matched: the same axis title and scale "
+                          "(linear or log). Your graphs themselves are not changed."))
         sl.addWidget(box)
 
         box, form = form_box("Panels")
@@ -244,6 +264,10 @@ class FigurePage(QWidget):
             w.currentTextChanged.connect(self._settings_changed)
         self.letter_bold.toggled.connect(self._settings_changed)
         self.same_size.toggled.connect(self._settings_changed)
+        for w in (self.same_y, self.same_x):
+            w.currentTextChanged.connect(self._settings_changed)
+        for w in (self.share_labels, self.same_colours):
+            w.toggled.connect(self._settings_changed)
         self._fill()
 
     # ------------------------------------------------------------ data
@@ -309,6 +333,11 @@ class FigurePage(QWidget):
             self.letters.setCurrentText(lay["letters"])
             self.letter_size.setValue(lay["letter_size"])
             self.letter_bold.setChecked(bool(lay.get("letter_bold", True)))
+            self.same_y.setCurrentText(lay.get("same_y", "Off"))
+            self.same_x.setCurrentText(lay.get("same_x", "Off"))
+            self.share_labels.setChecked(bool(lay.get("share_labels", True)))
+            self.same_colours.setChecked(bool(lay.get("same_colours", False)))
+            self.share_labels.setEnabled(lay.get("same_y", "Off") != "Off" or lay.get("same_x", "Off") != "Off")
             self._fill_panels()
         finally:
             self._loading = False
@@ -392,6 +421,9 @@ class FigurePage(QWidget):
                    font=self.font.currentText(), font_size=self.font_size.value(),
                    letters=self.letters.currentText(), letter_size=self.letter_size.value(),
                    letter_bold=self.letter_bold.isChecked())
+        lay.update(same_y=self.same_y.currentText(), same_x=self.same_x.currentText(),
+                   share_labels=self.share_labels.isChecked(), same_colours=self.same_colours.isChecked())
+        self.share_labels.setEnabled(lay["same_y"] != "Off" or lay["same_x"] != "Off")
         preset = next((k for k, v in L.WIDTHS.items() if abs(v - lay["width"]) < 1e-6), "Custom")
         self.width_preset.blockSignals(True)
         self.width_preset.setCurrentText(preset)

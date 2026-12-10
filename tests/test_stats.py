@@ -240,6 +240,47 @@ def test_grouped_data_per_category_in_hue_order():
 
 
 # ---------------------------------------------------------------------------
+def test_nemenyi_uses_the_studentized_range():
+    rng = np.random.default_rng(4)
+    groups = {f"G{i}": rng.normal(10 + i * 0.8, 1.5, 5) for i in range(6)}
+    df = pd.DataFrame([(g, v) for g, vs in groups.items() for v in vs], columns=["g", "v"])
+    res = es.calculate_statistics(df, "g", "v", settings={"anova_type": "Kruskal-Wallis H test (non-parametric)",
+                                                         "posthoc_type": "Nemenyi test (non-parametric)"})
+    ranks = st.rankdata(df["v"])
+    N, k = len(df), len(groups)
+    mean_rank = {g: ranks[(df["g"] == g).to_numpy()].mean() for g in groups}
+    for c in res.comparisons:
+        q = abs(mean_rank[c.group1] - mean_rank[c.group2]) / math.sqrt(N * (N + 1) / 12 * (2 / 5))
+        assert abs(c.p_value - st.studentized_range.sf(q * math.sqrt(2), k, np.inf)) < 1e-6, c
+
+
+def test_odds_ratio_is_the_sample_odds_ratio_second_row_vs_first():
+    from explot.kinds import contingency as ct
+    eff = ct.test(np.array([[10, 5], [3, 12]]))["effect"]
+    # (3·5)/(12·10) = 0.125; Woolf CI exp(ln 0.125 ± 1.96·sqrt(1/10 + 1/5 + 1/3 + 1/12))
+    se = math.sqrt(1 / 10 + 1 / 5 + 1 / 3 + 1 / 12)
+    assert eff.startswith("odds ratio 0.125 ")
+    assert f"{0.125 * math.exp(-1.959964 * se):.3g} to {0.125 * math.exp(1.959964 * se):.3g}" in eff
+    assert "relative risk 0.3 " in eff                      # (3/15)/(10/15), same direction
+    assert "conditional" in ct.test(np.array([[7, 0], [2, 9]]))["effect"]
+
+
+def test_tamhane_corrects_for_number_of_pairs():
+    """Tamhane's T2 = Welch t-tests, Šídák over k(k-1)/2 pairs (scikit-posthocs used k, the number of groups)."""
+    import itertools
+    rs = np.random.default_rng(3)
+    groups = [rs.normal(10 + i, 1 + i * 0.4, 6 + i) for i in range(6)]
+    df = pd.DataFrame({"g": np.repeat([f"G{i}" for i in range(6)], [len(x) for x in groups]),
+                       "v": np.concatenate(groups)})
+    res = es.calculate_statistics(df, "g", "v", None, settings={"posthoc_type": "Tamhane's T2",
+                                                                 "anova_type": "Welch's ANOVA"})
+    assert len(res.comparisons) == 15
+    for c in res.comparisons:
+        a, b = (groups[int(str(n)[1])] for n in (c.group1, c.group2))
+        p = st.ttest_ind(a, b, equal_var=False).pvalue
+        close(c.p_value, 1 - (1 - p) ** 15)
+
+
 # Grouped data: two-way ANOVA, correction across categories
 # ---------------------------------------------------------------------------
 
