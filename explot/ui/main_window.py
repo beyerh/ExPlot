@@ -1,0 +1,2286 @@
+"""ExPlot main window.
+
+Layout: data and column roles on the left, the graph (at its real print size) in
+the centre, formatting on the right, statistics / fit results at the bottom.
+Every change re-renders the graph through explot.plotting.
+"""
+
+import copy
+import io
+import os
+import re
+from pathlib import Path
+
+import pandas as pd
+
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from PySide6.QtCore import QEvent, QObject, QSettings, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QFont, QKeySequence, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
+    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QStyle, QTabWidget,
+    QMenu, QToolBar, QToolButton, QVBoxLayout, QWidget,
+)
+
+from .. import models as model_lib
+from .. import plotting
+from .. import defaults, legacy, project
+from .. import settings as settings_lib
+from .. import state as state_lib
+from .. import transform
+from ..core import fitting
+from ..core import stats as st
+from ..core.dataio import read_delimited
+from .table_model import DataFrameModel
+from .model_editor import ModelEditor
+from .figure_page import FigurePage
+from .panels import FitPanel, GraphPanel, ProcessPanel, Section, StatsPanel
+from . import theme
+from .theme import apply_theme
+
+APP_NAME = "ExPlot"
+SAMPLE = Path(__file__).resolve().parents[2] / "sample_data" / "example_data.xlsx"
+DATA_FILTER = ("Data or project (*.xlsx *.xls *.csv *.tsv *.txt *.explot *.explt);;Projects (*.explot);;"
+               "ExPlot 0.8 projects (*.explt);;"
+               "Data files (*.xlsx *.xls *.csv *.tsv *.txt);;All files (*)")
+DATA_SUFFIXES = (".xlsx", ".xls", ".csv", ".tsv", ".txt", ".explot", ".explt")
+MAX_RECENT = 10
+CM = 2.54
+
+
+def _form_box(title, collapsed=False):
+    from .panels import form_box
+    return form_box(title, collapsed)
+
+
+def compact_combos(root):
+    """Combo boxes ask for the width of their longest item (long palette or font names), which makes
+    the panels too wide for a laptop.  Let them shrink, and widen only the drop-down list instead."""
+    from PySide6.QtWidgets import QComboBox as _C
+
+    def widen(c):
+        v = c.view()
+        v.setMinimumWidth(min(480, v.sizeHintForColumn(0) + 36) if c.count() else 0)
+    for c in root.findChildren(_C):
+        if c.sizeAdjustPolicy() == _C.AdjustToContentsOnFirstShow:
+            c.setSizeAdjustPolicy(_C.AdjustToMinimumContentsLengthWithIcon)
+            c.setMinimumContentsLength(6)
+        widen(c)
+        c.model().rowsInserted.connect(lambda *_, c=c: widen(c))
+        c.model().modelReset.connect(lambda *_, c=c: widen(c))
+    from PySide6.QtWidgets import QAbstractSpinBox
+    for sb in root.findChildren(QAbstractSpinBox):      # they ask for room for their largest value
+        sb.setMinimumWidth(min(sb.minimumSizeHint().width(), 84))
+
+
+def _combo(items, current=None):
+    c = QComboBox()
+    c.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+    c.addItems(items)
+    if current is not None:
+        c.setCurrentText(current)
+    return c
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.settings = app_settings()
+        self.appearance = self.settings.value("appearance", None)
+        if self.appearance not in theme.APPEARANCES:   # older settings: dark mode on / off
+            self.appearance = "Dark" if self.settings.value("dark", False, type=bool) else "Light"
+        self.models, self.builtin_models = model_lib.load_all()
+        self.book = {}            # sheet name -> DataFrame
+        self.df = None
+        self.file_path = None
+        self.last_result = None
+        self._loading = False
+        self.project_path = None
+        self.graphs = {}           # sheet -> {"graphs": [{"id", "name", "state"}], "current": index}
+        self.graph_order = []      # ids of all graphs, in the navigator's order
+        self.previews = {}         # sheet -> state of its preview with the user's changes (kept until reset)
+        self.data_revs = {}        # sheet -> number of edits of its data (thumbnails redraw when it changes)
+        self._held_y = {}          # (sheet, graph id) -> Y columns left out while they hold text
+        self._dirty = False        # unsaved changes since the project was opened or saved
+        self._changes = 0          # counts changes, so autosave writes only when something changed
+        self._autosaved = 0
+        self.autosave_timer = QTimer(self, interval=60_000)
+        self.autosave_timer.timeout.connect(self.autosave)
+        self.autosave_timer.start()
+        self._preview_restored = False
+        self.draft = False         # the sheet's preview is shown (not one of its graphs)
+        self._show_graph = False   # the next sheet change shows the sheet's graph instead of its preview
+        self._draft_base = None
+        self._nav_sig = None
+        self.current_sheet = None
+        self.history, self.future = [], []   # undo / redo of settings
+        self._restoring = False
+
+        self.setWindowTitle(APP_NAME)
+        self.setAcceptDrops(True)
+        self.setDockOptions(QMainWindow.AnimatedDocks | QMainWindow.AllowTabbedDocks)
+
+        self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)     # the navigator runs full height
+        self._build_toolbar()
+        self._build_center()
+        self._build_data_dock()
+        self._build_format_dock()
+        self._build_results_dock()
+        self.statusBar().showMessage("Open a data file to start (Excel, CSV, TSV or TXT).")
+        self._fill_recent()
+        self._update_undo()
+
+        self.timer = QTimer(self, singleShot=True, interval=120)
+        self.timer.timeout.connect(self.render)
+        self._apply_default_style()
+        from . import preferences as prefs
+        self.graph_panel.kind.setCurrentText(prefs.get(self.settings, "start_kind"))
+        self.zoom.setCurrentText(prefs.get(self.settings, "zoom"))
+        self._update_visibility()
+        self._show_welcome(True)
+        compact_combos(self)
+        geom = self.settings.value("geometry")
+        if geom is not None:
+            self.restoreGeometry(geom)
+        else:
+            self.resize(1440, 900)
+        self._fit_to_screen()
+
+    def _fit_to_screen(self):
+        """Keep the window on a laptop screen (e.g. 1280 × 800) after restoring or resizing it."""
+        from PySide6.QtGui import QGuiApplication
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        w, h = min(self.width(), avail.width()), min(self.height(), avail.height())
+        if (w, h) != (self.width(), self.height()):
+            self.resize(w, h)
+            self.move(avail.topLeft())
+
+    # ------------------------------------------------------------------ build
+    def _build_toolbar(self):
+        tb = QToolBar("Main", self)
+        tb.setMovable(False)
+        tb.setIconSize(QSize(18, 18))
+        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.addToolBar(tb)
+        s = self.style()
+        self.act_open = QAction(s.standardIcon(QStyle.SP_DialogOpenButton), "Open…", self,
+                                shortcut=QKeySequence.Open, triggered=self.open_dialog)
+        self.act_example = QAction(s.standardIcon(QStyle.SP_FileDialogContentsView), "Example data", self,
+                                   triggered=lambda: self.load_file(str(SAMPLE)))
+        self.act_export = QAction(s.standardIcon(QStyle.SP_DialogSaveButton), "Export graph…", self,
+                                  shortcut=QKeySequence("Ctrl+E"), triggered=self.export_graph)
+        self.act_save = QAction("Save project", self, shortcut=QKeySequence.Save, triggered=self.save_project)
+        self.act_save_as = QAction("Save project as…", self, shortcut=QKeySequence.SaveAs,
+                                   triggered=lambda: self.save_project(ask=True))
+        self.act_copy = QAction("Copy graph", self, shortcut=QKeySequence("Ctrl+Shift+C"), triggered=self.copy_graph)
+        self.act_copy.setToolTip("Copy the graph as PDF, SVG or image, to paste into slides, documents or "
+                                 "drawing programs (Ctrl+Shift+C: the format used last)")
+        self.copy_menu = QMenu("Copy graph as", self)
+        self.copy_menu.aboutToShow.connect(self._fill_copy_menu)
+        self.act_copy.setMenu(self.copy_menu)
+        self.act_undo = QAction("Undo", self, shortcut=QKeySequence.Undo, triggered=self.undo)
+        self.act_redo = QAction("Redo", self, shortcut=QKeySequence.Redo, triggered=self.redo)
+        for a in (self.act_open, self.act_example):
+            tb.addAction(a)
+        tb.addAction(self.act_save)
+        tb.addSeparator()
+        tb.addAction(self.act_export)
+        tb.addAction(self.act_copy)
+        copy_button = tb.widgetForAction(self.act_copy)
+        if copy_button is not None:
+            copy_button.setPopupMode(QToolButton.InstantPopup)      # a click shows the formats
+        tb.addSeparator()
+        tb.addAction(self.act_undo)
+        tb.addAction(self.act_redo)
+        for a in (self.act_undo, self.act_redo):
+            tb.widgetForAction(a).setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.toolbar = tb
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        tb.addWidget(spacer)
+        tb.addWidget(QLabel("Zoom "))
+        self.zoom = QComboBox()
+        self.zoom.addItems(["75%", "100%", "125%", "150%", "200%"])
+        self.zoom.setCurrentText("125%")
+        self.zoom.currentTextChanged.connect(self._apply_zoom)
+        tb.addWidget(self.zoom)
+        tb.addSeparator()
+        self.theme_menu = QMenu("Appearance", self)
+        group = QActionGroup(self)
+        for name in theme.APPEARANCES:
+            a = QAction(name, self, checkable=True, checked=name == self.appearance)
+            a.triggered.connect(lambda _=False, n=name: self.set_appearance(n))
+            group.addAction(a)
+            self.theme_menu.addAction(a)
+        self.act_theme = QAction("Appearance", self)
+        self.act_theme.setMenu(self.theme_menu)
+        self.act_theme.setToolTip("Light, Dark, Graphite or as the system")
+        tb.addAction(self.act_theme)
+        tb.widgetForAction(self.act_theme).setPopupMode(QToolButton.InstantPopup)
+        tb.widgetForAction(self.act_theme).setToolButtonStyle(Qt.ToolButtonIconOnly)
+
+        menu = self.menuBar()
+        m = menu.addMenu("&File")
+        m.addActions([self.act_open])
+        self.recent_menu = m.addMenu("Open recent")
+        m.addAction(self.act_example)
+        m.addSeparator()
+        m.addAction(QAction("New sheet from clipboard", self, shortcut=QKeySequence("Ctrl+Shift+V"),
+                            triggered=self.paste_sheet))
+        m.addAction(QAction("New empty sheet", self, triggered=lambda: self.new_sheet()))
+        m.addSeparator()
+        m.addActions([self.act_save, self.act_save_as])
+        m.addSeparator()
+        m.addAction(self.act_export)
+        m.addAction(self.act_copy)
+        m.addAction(QAction("Export results…", self, triggered=self.export_stats))
+        m.addSeparator()
+        m.addAction(QAction("Save current style as default", self, triggered=self.save_default_style))
+        m.addAction(QAction("Restore built-in default style", self, triggered=self.reset_default_style))
+        m.addSeparator()
+        m.addAction(QAction("Quit", self, shortcut=QKeySequence.Quit, triggered=self.close))
+        e = menu.addMenu("&Edit")
+        e.addActions([self.act_undo, self.act_redo])
+        e.addSeparator()
+        pref = QAction("Preferences…", self, shortcut=QKeySequence.Preferences, triggered=self.preferences)
+        pref.setMenuRole(QAction.PreferencesRole)
+        e.addAction(pref)
+        v = menu.addMenu("&View")
+        for text, idx, key in (("Graph", 0, "Ctrl+1"), ("Data table", 1, "Ctrl+2"), ("Gallery of all graphs", 3, "Ctrl+3")):
+            v.addAction(QAction(text, self, shortcut=QKeySequence(key),
+                                triggered=lambda _=False, i=idx: self._view_shortcut(i)))
+        v.addSeparator()
+        v.addMenu(self.theme_menu)
+        h = menu.addMenu("&Help")
+        h.addAction(QAction("What each graph type offers", self, triggered=lambda: self.show_guide("Graph types")))
+        h.addAction(QAction("Statistics guide", self, triggered=self.show_guide))
+        h.addAction(QAction("Methods and citation text…", self, triggered=self.show_methods))
+        h.addSeparator()
+        h.addAction(QAction("Check for updates…", self, triggered=lambda: self.check_for_updates(manual=True)))
+        h.addAction(QAction("About ExPlot", self, triggered=self.about))
+
+    def preferences(self):
+        from .preferences import PreferencesDialog
+        PreferencesDialog(self.settings, list(plotting.PLOT_KINDS), self).exec()
+
+    def _build_center(self):
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().hide()          # the navigator and the Graph / Table switch choose the page
+
+        # Graph page: the figure at its real size on a neutral "desk"
+        # The figure is rendered to an image at its exact print size times the zoom (sharp on
+        # Retina/HiDPI); the figure's size in inches is never changed by the window.
+        self.fig = Figure(layout="constrained")
+        FigureCanvasAgg(self.fig)
+        from .graph_canvas import GraphCanvas
+        self.canvas = GraphCanvas()
+        self.canvas.setStyleSheet("background: white;")
+        self.canvas.picked.connect(self._edit_target)
+        self.canvas.legend_moved.connect(self._legend_moved)
+        theme.sheet_shadow(self.canvas)
+        page = QWidget(objectName="pageBody")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(40, 40, 40, 40)
+        self.error_box = QFrame(objectName="errorBox")
+        el = QHBoxLayout(self.error_box)
+        self.error_label = QLabel(wordWrap=True)
+        el.addWidget(self.error_label)
+        self.error_box.hide()
+        lay.addWidget(self.error_box, 0, Qt.AlignHCenter)
+        lay.addWidget(self.canvas, 0, Qt.AlignCenter)
+        lay.addStretch(1)
+        scroll = QScrollArea(objectName="page")
+        scroll.setWidget(page)
+        scroll.setWidgetResizable(True)
+        scroll.setAlignment(Qt.AlignCenter)
+
+        self.welcome = self._build_welcome()
+        self.graph_stack = QStackedWidget()
+        self.graph_stack.addWidget(self.welcome)
+        self.graph_stack.addWidget(scroll)
+        graph_area = QWidget()
+        ga = QVBoxLayout(graph_area)
+        ga.setContentsMargins(0, 0, 0, 0)
+        ga.setSpacing(0)
+        self.edit_banner = QFrame(objectName="editBanner")
+        bl = QHBoxLayout(self.edit_banner)
+        bl.setContentsMargins(14, 6, 10, 6)
+        self.edit_banner_label = QLabel()
+        bl.addWidget(self.edit_banner_label, 1)
+        done = QPushButton("Back to the figure", objectName="primary")
+        done.clicked.connect(self._back_to_figure)
+        close = QToolButton(text="✕")
+        close.setToolTip("Hide this bar")
+        close.clicked.connect(lambda: self.edit_banner.hide())
+        bl.addWidget(done)
+        bl.addWidget(close)
+        self.edit_banner.hide()
+        self.draft_banner = QFrame(objectName="editBanner")
+        dl = QHBoxLayout(self.draft_banner)
+        dl.setContentsMargins(14, 6, 10, 6)
+        self.draft_label = QLabel("", wordWrap=True)
+        dl.addWidget(self.draft_label, 1)
+        self.reset_btn = QPushButton("Reset")
+        self.reset_btn.setToolTip("Discard the changes of this preview and start again from the sheet's latest "
+                                  "graph (or a first guess)")
+        self.reset_btn.clicked.connect(self.reset_preview)
+        self.reset_btn.hide()
+        keep = QPushButton("Keep as graph")
+        keep.clicked.connect(self.keep_draft)
+        dl.addWidget(self.reset_btn)
+        dl.addWidget(keep)
+        self.draft_banner.hide()
+        ga.addWidget(self.edit_banner)
+        ga.addWidget(self.draft_banner)
+        ga.addWidget(self.graph_stack, 1)
+        self.tabs.addTab(graph_area, "Graph")
+
+        self.table_model = DataFrameModel()
+        self.table_model.edited.connect(self._data_edited)
+        from .table_model import DataTable
+        self.table = DataTable()
+        self.table.setModel(self.table_model)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setDefaultSectionSize(22)
+        self.tabs.addTab(self.table, "Data table")
+        self.figure_page = FigurePage(self)
+        self.tabs.addTab(self.figure_page, "Figure")
+        from .gallery import Gallery
+        self.gallery = Gallery(self)
+        self.tabs.addTab(self.gallery, "Gallery")
+        self.figure_page.changed.connect(lambda: QTimer.singleShot(0, self.navigator.refresh))
+        self.figure_page.changed.connect(self.mark_dirty)
+        self.figure_page.edited.connect(self.mark_dirty)
+        # above the page: where we are, and the Graph / Table switch
+        self.view_bar = QFrame(objectName="viewBar")
+        vb = QHBoxLayout(self.view_bar)
+        vb.setContentsMargins(14, 5, 10, 5)
+        self.crumb = QLabel("", objectName="muted")
+        self.crumb.setTextFormat(Qt.RichText)
+        vb.addWidget(self.crumb, 1)
+        self.view_buttons = {}
+        for text, idx, tip in (("Graph", 0, "Edit the graph (Ctrl+1)"), ("Table", 1, "The data of this sheet (Ctrl+2)"),
+                               ("Gallery", 3, "All graphs of the project side by side; click one to edit it (Ctrl+3)")):
+            b = QToolButton(text=text, checkable=True, objectName="segment")
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, idx=idx: self._go_view(idx))
+            vb.addWidget(b)
+            self.view_buttons[idx] = b
+        self.view_buttons[0].setChecked(True)
+        self.copy_table_btn = QPushButton("Copy table")
+        self.copy_table_btn.setToolTip("Copy the data (or the selected cells) to paste into Excel, Prism or "
+                                       "Numbers. Type into cells to change them, Ctrl+V pastes, Delete clears; "
+                                       "right-click for rows and columns.")
+        self.copy_table_btn.clicked.connect(self.copy_table)
+        self.copy_table_btn.hide()
+        vb.addSpacing(10)
+        vb.addWidget(self.copy_table_btn)
+        central = QWidget()
+        cl = QVBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        self.update_banner = self._build_update_banner()
+        cl.addWidget(self.update_banner)
+        cl.addWidget(self.view_bar)
+        cl.addWidget(self.tabs, 1)
+        self.view_bar.hide()
+        self.setCentralWidget(central)
+
+    def _build_welcome(self):
+        w = QWidget(objectName="welcome")
+        lay = QVBoxLayout(w)
+        lay.addStretch(2)
+        title = QLabel("ExPlot", objectName="heading", alignment=Qt.AlignCenter)
+        sub = QLabel("Publication-ready graphs, statistics and curve fitting for experimental data.",
+                     objectName="muted", alignment=Qt.AlignCenter)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        b_open = QPushButton("Open data file…", objectName="primary")
+        b_open.clicked.connect(self.open_dialog)
+        b_ex = QPushButton("Try the example data")
+        b_ex.clicked.connect(lambda: self.load_file(str(SAMPLE)))
+        b_empty = QPushButton("New table")
+        b_empty.setToolTip("Type your data into a new table, or paste cells copied in Excel, Prism or Numbers "
+                           "(Ctrl+V; the first row becomes the column names)")
+        b_empty.clicked.connect(lambda: self.new_sheet())
+        row.addWidget(b_open)
+        row.addWidget(b_empty)
+        row.addWidget(b_ex)
+        row.addStretch(1)
+        hint = QLabel("or drop an Excel, CSV, TSV or TXT file onto this window", objectName="muted",
+                      alignment=Qt.AlignCenter)
+        for wid in (title, sub):
+            lay.addWidget(wid)
+        lay.addSpacing(16)
+        lay.addLayout(row)
+        lay.addSpacing(8)
+        lay.addWidget(hint)
+        lay.addStretch(3)
+        return w
+
+    def _dock(self, title, widget, area, name):
+        dock = QDockWidget(title, self)
+        dock.setObjectName(name)
+        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
+        widget.setObjectName("dockBody")
+        dock.setWidget(widget)
+        self.addDockWidget(area, dock)
+        return dock
+
+    def _build_data_dock(self):
+        """The navigator (left) and the Data page (columns, transform) of the Format panel."""
+        from .navigator import Navigator
+        self.navigator = Navigator(self)
+        self.file_label, self.file_info = self.navigator.file_label, self.navigator.file_info
+        self.data_dock = self._dock("Project", self.navigator, Qt.LeftDockWidgetArea, "navigatorDock")
+        self.sheet = QComboBox(self)          # not shown: the navigator chooses the sheet
+        self.sheet.hide()
+        self.sheet.currentTextChanged.connect(self._sheet_changed)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(10, 4, 10, 10)
+
+        box, form = _form_box("Columns")
+        self.x_col = _combo([])
+        self.group_col = _combo([])
+        self.rep_col = _combo([])
+        self.rep_col.setToolTip("Biological replicate (experiment, animal, donor) of each value. With a Scatter dot "
+                                "graph and no group, draws a SuperPlot and tests the replicate means.")
+        self.y_cols = QListWidget()
+        self.y_cols.setMinimumHeight(120)
+        form.addRow("X / categories", self.x_col)
+        form.addRow("Values (Y)", self.y_cols)
+        form.addRow("Group by", self.group_col)
+        form.addRow("Replicate", self.rep_col)
+        self.err_col = _combo([])
+        self.err_col.setToolTip("XY graphs: a column with the SD or SEM of each point, e.g. from another program.")
+        self.err_each = QToolButton(text="Per Y column…")
+        self.err_each.setToolTip("Several value columns: give each its own error column.")
+        self.err_each.clicked.connect(self._assign_error_columns)
+        self.error_cols = {}
+        err_row = QHBoxLayout()
+        err_row.addWidget(self.err_col, 1)
+        err_row.addWidget(self.err_each)
+        self.err_row = err_row
+        form.addRow("Error column", err_row)
+        self.columns_form = form
+        tip = QLabel("Tick several value columns to compare them side by side.", objectName="muted",
+                     wordWrap=True)
+        form.addRow(tip)
+        lay.addWidget(box)
+        self.process_panel = ProcessPanel()
+        self.process_panel.changed.connect(self.schedule)
+        lay.addWidget(self.process_panel)
+        lay.addStretch(1)
+        self.x_col.currentTextChanged.connect(self.schedule)
+        self.group_col.currentTextChanged.connect(self.schedule)
+        self.rep_col.currentTextChanged.connect(self._replicate_changed)
+        self.err_col.currentTextChanged.connect(self.schedule)
+        self.y_cols.itemChanged.connect(self.schedule)
+        self.y_cols.itemChanged.connect(self._update_visibility)
+        self.data_page = body         # the first Format tab
+
+    def _build_format_dock(self):
+        self.graph_panel = gp = GraphPanel(plotting)
+        gp.changed.connect(self.schedule)
+        gp.kind.currentTextChanged.connect(self._update_visibility)
+        # shortcuts used elsewhere in the window
+        self.kind, self.log_x, self.log_y, self.xy_display = gp.kind, gp.log_x, gp.log_y, gp.xy_display
+        inner = gp
+
+        self.stats_panel = StatsPanel()
+        self.stats_panel.changed.connect(self.schedule)
+        self.stats_panel.guide_requested.connect(self.show_guide)
+        self.fit_panel = FitPanel(self.models)
+        self.fit_panel.changed.connect(self.schedule)
+        self.fit_panel.estimate_requested.connect(self.estimate_starts)
+        self.fit_panel.edit_models_requested.connect(self.edit_models)
+
+        def scrolled(widget):
+            sc = QScrollArea()
+            sc.setWidget(widget)
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QFrame.NoFrame)
+            sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            return sc
+
+        self.format_tabs = QTabWidget()
+        self.format_tabs.setDocumentMode(True)
+        self.format_tabs.addTab(scrolled(self.data_page), "Data")
+        self.format_tabs.setTabToolTip(0, "Columns of the graph, transform and normalise")
+        for name, page in inner.pages.items():          # Graph, Axes, Style
+            self.format_tabs.addTab(scrolled(page), name)
+        def with_note(widget):
+            """A tab that stays visible on every graph type: a note says when it does not apply."""
+            page = QWidget()
+            pl = QVBoxLayout(page)
+            pl.setContentsMargins(0, 0, 0, 0)
+            pl.setSpacing(0)
+            note = QLabel(wordWrap=True, objectName="tabNote")
+            note.setTextFormat(Qt.RichText)
+            note.hide()
+            pl.addWidget(note)
+            pl.addWidget(scrolled(widget), 1)
+            page.note = note
+            return page
+        self.stats_page, self.fit_page = with_note(self.stats_panel), with_note(self.fit_panel)
+        self.format_tabs.addTab(self.stats_page, "Statistics")
+        self.format_tabs.addTab(self.fit_page, "Curve fit")
+        self.format_tabs.setMinimumWidth(300)
+        self.format_dock = self._dock("Format", self.format_tabs, Qt.RightDockWidgetArea, "formatDock")
+
+    def _build_results_dock(self):
+        from .results_view import ResultsView
+        self.results = ResultsView()
+        self.results.export_requested.connect(lambda _fit: self.export_stats())
+        self.results.comparison_selected.connect(self._comparison_selected)
+        body = self.results
+        self.results_dock = self._dock("Results", body, Qt.BottomDockWidgetArea, "resultsDock")
+        self._hidden_for_figure = None
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self.resizeDocks([self.results_dock], [230], Qt.Vertical)
+
+    # --------------------------------------------------------------- data
+    def open_dialog(self):
+        start = os.path.dirname(self.file_path) if self.file_path else str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(self, "Open data file", start, DATA_FILTER)
+        if path:
+            self.load_file(path)
+
+    def load_file(self, path):
+        self.leave_draft()
+        if not self.maybe_save():
+            return False
+        state, legacy_notes = None, []
+        try:
+            if path.lower().endswith(legacy.SUFFIX):
+                book, state, source, legacy_notes = legacy.load(path)
+                detail = "ExPlot 0.8 project" + (f" (from {os.path.basename(source)})" if source else "")
+            elif path.lower().endswith(project.SUFFIX):
+                book, state, source = project.load(path)
+                detail = f"project, {len(book)} sheet{'s' if len(book) != 1 else ''}" + (
+                    f" (from {source})" if source else "")
+            elif path.lower().endswith((".csv", ".tsv", ".txt")):
+                df, info = read_delimited(path)
+                book = {"Data": df}
+                detail = f"{info['separator']}-separated, {info['encoding']}"
+                if info["decimal_comma_columns"]:
+                    detail += ", decimal commas converted"
+            else:
+                xls = pd.ExcelFile(path)
+                book = {s: xls.parse(s) for s in xls.sheet_names if not str(s).startswith("_")}
+                detail = f"{len(book)} sheets"
+        except Exception as e:
+            QMessageBox.critical(self, "Could not open file", f"{os.path.basename(path)}\n\n{e}")
+            return False
+        self._open_book(book, path, detail, state)
+        if legacy_notes:
+            box = QMessageBox(QMessageBox.Information, "ExPlot project opened",
+                              "Opened with the settings ExPlot knows. Save it as a project of this version (.explot) "
+                              "(File › Save project) to keep it.\n\n" + "\n\n".join(legacy_notes), parent=self)
+            box.setModal(False)
+            box.show()
+            self._legacy_box = box
+        return True
+
+    def _open_book(self, book, path, detail, state):
+        """Show ``book`` (sheet -> DataFrame) with the project ``state``; ``path`` None: a new project."""
+        self.book, self.file_path = book, path
+        self.project_path = path if path and path.lower().endswith(project.SUFFIX) else None
+        state = project.upgrade_state(state)
+        self.graphs = state["sheets"]
+        self.graph_order = list(state["order"])
+        self.previews = {k: v for k, v in state["previews"].items() if k in book and isinstance(v, dict)}
+        self.draft, self._draft_base = False, None
+        self.figure_page.set_state((state or {}).get("layouts"))
+        self.current_sheet = None
+        self.history, self.future = [], []
+        self.data_revs = {}
+        self.file_label.setText(os.path.basename(path) if path else "Untitled project")
+        self.file_info.setText(detail)
+        self._loading = True
+        self.sheet.clear()
+        self.sheet.addItems(list(book))
+        if state and state.get("current") in book:
+            self.sheet.setCurrentText(state["current"])
+        self._loading = False
+        self._show_graph = True             # an opened project shows its graph, not a preview
+        self._sheet_changed(self.sheet.currentText())
+        self._go_view(0)
+        self._show_welcome(False)
+        if path:
+            self._add_recent(path)
+        self._discard_autosave()
+        self._dirty, self._changes, self._autosaved = False, 0, 0
+        self._update_title()
+
+    # ------------------------------------------------------ graphs of the project
+    def _entry(self, sheet=None):
+        return self.graphs.get(sheet or self.current_sheet)
+
+    def current_graph(self):
+        """The graph on screen (None while a draft is shown)."""
+        e = self._entry()
+        return e["graphs"][e["current"]] if e and e["graphs"] and not self.draft else None
+
+    def shown(self):
+        """What the main area shows: ("graph", id), ("draft", sheet), ("figure", index) or (None, None)."""
+        if self.tabs.currentWidget() is self.figure_page:
+            return "figure", self.figure_page.index
+        if self.tabs.currentWidget() is self.gallery:
+            return "gallery", None
+        if self.draft and self.current_sheet:
+            return "draft", self.current_sheet
+        g = self.current_graph()
+        return ("graph", g["id"]) if g else (None, None)
+
+    def _store_current(self):
+        """The window's settings back into the current graph (before switching away or saving)."""
+        g = self.current_graph()
+        if g is not None and self.df is not None and self.current_sheet in self.book:
+            g["state"] = self.full_state()
+        elif self.draft and self.df is not None and self.current_sheet in self.book and not self._restoring:
+            had = self.current_sheet in self.previews
+            if self.draft_changed():          # the sheet remembers its preview as the user left it
+                self.previews[self.current_sheet] = copy.deepcopy(self.full_state())
+            else:
+                self.previews.pop(self.current_sheet, None)
+            if had != (self.current_sheet in self.previews):
+                QTimer.singleShot(0, self.navigator.refresh)     # its "preview changed" note
+
+    def all_graphs(self):
+        """[(sheet, graph)] of the whole project in the navigator's order, the current one up to date."""
+        self._store_current()
+        by_id = {g["id"]: (sheet, g) for sheet in self.book if sheet in self.graphs
+                 for g in self.graphs[sheet]["graphs"]}
+        order = [i for i in self.graph_order if i in by_id]
+        order += [i for i in by_id if i not in order]
+        self.graph_order = order
+        return [by_id[i] for i in order]
+
+    def find_graph(self, gid):
+        for sheet, g in self.all_graphs():
+            if g["id"] == gid:
+                return sheet, g
+        return None, None
+
+    def _auto_name(self, sheet, kind, gid=None):
+        """A name that says what the graph is: its type, unique within its sheet ('Bar', 'Bar 2', …)."""
+        e = self.graphs.get(sheet) or {"graphs": []}
+        taken = {g["name"] for g in e["graphs"] if g["id"] != gid}
+        base = kind or "Graph"
+        name, n = base, 1
+        while name in taken:
+            n += 1
+            name = f"{base} {n}"
+        return name
+
+    def _fresh_state(self, clean=False):
+        """Settings of a new graph of the current sheet: columns guessed from the data.  ``clean``: the
+        look starts from the default style (a new graph); otherwise it is kept (a newly opened sheet)."""
+        if clean:
+            from . import preferences as prefs
+            self.graph_panel.set_state(settings_lib.defaults())
+            for panel, fresh in ((self.stats_panel, StatsPanel()), (self.fit_panel, FitPanel(self.models))):
+                panel.set_state(fresh.state())        # built-in choices, then the saved default style
+                fresh.deleteLater()
+            self._apply_default_style()
+            self.graph_panel.kind.setCurrentText(prefs.get(self.settings, "start_kind"))
+        self.process_panel.set_state({})     # normalisation belongs to one data set: never carried over
+        self.graph_panel.x_order.set_state(None)     # so do category order and names
+        self.graph_panel.group_order.set_state(None)
+        self.graph_panel.legend_pos = []
+        self._guess_columns()
+        return self.full_state()
+
+    def _add_graph(self, sheet, state, name=None, after=None):
+        """A new graph record of ``sheet`` (listed after graph ``after``, else at the end); returns it."""
+        kind = state.get("graph", {}).get("kind", "")
+        self.mark_dirty()
+        g = project.new_graph(copy.deepcopy(state), name or self._auto_name(sheet, kind))
+        if not name:
+            g["auto"] = True            # the name follows the graph type until the user renames it
+        e = self.graphs.setdefault(sheet, {"graphs": [], "current": 0})
+        e["graphs"].append(g)
+        self.all_graphs()
+        self.graph_order.remove(g["id"])
+        pos = self.graph_order.index(after) + 1 if after in self.graph_order else len(self.graph_order)
+        self.graph_order.insert(pos, g["id"])
+        return g
+
+    def _changed_graphs(self):
+        self._nav_sig = None
+        if self.tabs.currentWidget() is self.gallery:
+            self.gallery.refresh()
+        self.navigator.show_current()
+        self.figure_page.graphs_changed()
+        self._update_crumb()
+        self.draft_banner.setVisible(self.draft and self.df is not None)
+
+    def open_sheet(self, name):
+        """A sheet chosen in the navigator: its most recent graph, or a draft."""
+        if name not in self.book:
+            return
+        if name != self.current_sheet and not self.leave_draft():
+            return
+        if self.tabs.currentIndex() >= 2:
+            self._go_view(0)
+        if name != self.current_sheet:
+            self.sheet.setCurrentText(name)
+        elif not self.draft:                # from one of its graphs to the sheet's preview
+            self._store_current()
+            self._enter_draft()
+            self._changed_graphs()
+            self.schedule()
+        else:
+            self._changed_graphs()
+
+    def open_graph(self, gid):
+        """Show a graph (of any sheet)."""
+        sheet, g = self.find_graph(gid)
+        if g is None:
+            return False
+        if self.draft and not self.leave_draft():
+            return False
+        e = self.graphs[sheet]
+        if self.tabs.currentIndex() != 0:
+            self._go_view(0)
+        if sheet != self.current_sheet:
+            e["current"] = e["graphs"].index(g)
+            self._show_graph = True
+            self.sheet.setCurrentText(sheet)
+        elif self.draft or e["graphs"][e["current"]] is not g:
+            self._store_current()
+            e["current"] = e["graphs"].index(g)
+            self.draft = False
+            self.apply_state(g["state"])
+            self._changed_graphs()
+            self.schedule()
+        return True
+
+    def open_figure(self, index):
+        fp = self.figure_page
+        if 0 <= index < len(fp.layouts):
+            self._store_current()
+            fp.index = index
+            fp._fill()
+            self._go_view(2)
+
+    def copy_table(self):
+        """The whole sheet, or the selected cells, as tab-separated text."""
+        if self.df is None:
+            return
+        rows, cols = self.table.copy_selection() if self.table.selectedIndexes() else self.table.copy_all()
+        what = "selected cells" if self.table.selectedIndexes() else "table"
+        self.statusBar().showMessage(f"Copied the {what} of '{self.current_sheet}' ({rows} rows × {cols} columns): "
+                                     "paste it into Excel, Prism or Numbers.", 6000)
+
+    def _view_shortcut(self, index):
+        if self.df is None:
+            return
+        if index == 3:
+            self.show_gallery()
+        else:
+            self._go_view(index)
+
+    # ------------------------------------------------------------ data editing
+    def _data_edited(self, what):
+        """The table changed the data of the current sheet: store it, follow renamed columns, redraw."""
+        sheet = self.current_sheet
+        if sheet not in self.book:
+            return
+        df = self.table_model.frame()
+        self.book[sheet] = df
+        self.df = df
+        self.data_revs[sheet] = self.data_revs.get(sheet, 0) + 1
+        ren = self.table_model.pending_rename
+        state = self.full_state()
+        if ren:
+            old, new = ren
+            for g in (self.graphs.get(sheet) or {"graphs": []})["graphs"]:
+                _rename_column(g["state"], old, new)
+            if sheet in self.previews:
+                _rename_column(self.previews[sheet], old, new)
+            for lay in self.figure_page.layouts:
+                for p in lay["panels"]:
+                    if p.get("sheet") == sheet and p.get("state"):
+                        _rename_column(p["state"], old, new)
+            _rename_column(state, old, new)
+            if self._draft_base is not None:
+                _rename_column(self._draft_base, old, new)
+        key = (sheet, (self.current_graph() or {}).get("id"))
+        cols = state.setdefault("columns", {})
+        ys = list(cols.get("y") or [])
+        ys += [y for y in self._held_y.pop(key, []) if y not in ys]
+        if ren:
+            ys = [ren[1] if y == ren[0] else y for y in ys]
+        cols["y"] = ys
+        self.apply_state(state)                 # column lists follow added, renamed and deleted columns
+        held = [y for y in ys if y in df.columns and not pd.api.types.is_numeric_dtype(df[y])]
+        if held:
+            self._held_y[key] = held
+        self._store_current()
+        self.mark_dirty()
+        self.schedule()
+        msg = f"{what}. Graphs of '{sheet}' use the changed data."
+        if held:
+            msg = (f"{what}. " + ", ".join(f"'{y}'" for y in held) + " now hold" + ("s" if len(held) == 1 else "")
+                   + " text, so the graph leaves it out until it holds only numbers.")
+        self.statusBar().showMessage(msg, 6000)
+
+    def _new_project(self, book, detail):
+        """Start a project that has no file yet (a pasted or empty table)."""
+        self._open_book(book, None, detail, None)
+
+    def new_sheet(self, df=None, name=None):
+        """Add a data sheet (empty: 3 columns × 20 rows to type into) and show its table."""
+        import numpy as np
+        empty = df is None
+        if df is None:
+            df = pd.DataFrame({f"Column {c}": [np.nan] * 20 for c in "ABC"})
+        base = name or "Data"
+        name, n = base, 1
+        while name in (self.book or {}):
+            n += 1
+            name = f"{base} {n}"
+        if not self.book:
+            self.leave_draft()
+            if not self.maybe_save():
+                return None
+            self._new_project({name: df}, "new project")
+            self.mark_dirty()
+        else:
+            self.leave_draft()
+            self.book[name] = df
+            self._loading = True
+            self.sheet.addItem(name)
+            self._loading = False
+            self.mark_dirty()
+            self.navigator.refresh()
+            self.open_sheet(name)
+        self._go_view(1)
+        self.table.setFocus()
+        self.table.setCurrentIndex(self.table_model.index(0, 0))
+        if empty:
+            self.statusBar().showMessage("Type your data, or paste cells from Excel, Prism or Numbers (Ctrl+V): "
+                                         "the first row becomes the column names.", 10000)
+        return name
+
+    def paste_sheet(self):
+        """A new sheet from the table on the clipboard (copied in Excel, Prism, Numbers or a text file)."""
+        from ..core.dataio import frame_from_text
+        text = QApplication.clipboard().text()
+        try:
+            df = frame_from_text(text)
+        except ValueError as e:
+            QMessageBox.information(self, "New sheet from clipboard", f"{e}\n\nCopy cells in Excel, Prism or "
+                                    "Numbers first.")
+            return None
+        name = self.new_sheet(df, "Pasted data")
+        if name:
+            self.statusBar().showMessage(f"New sheet '{name}': {len(df)} rows × {len(df.columns)} columns "
+                                         "from the clipboard.", 6000)
+        return name
+
+    def rename_sheet(self, old):
+        from PySide6.QtWidgets import QInputDialog
+        if old not in self.book:
+            return
+        new, ok = QInputDialog.getText(self, "Rename sheet", "Sheet name:", text=str(old))
+        new = new.strip()
+        if not ok or not new or new == old:
+            return
+        if new in self.book:
+            QMessageBox.warning(self, "Rename sheet", f"There is already a sheet '{new}'.")
+            return
+        self.leave_draft()
+        self.book = {(new if k == old else k): v for k, v in self.book.items()}
+        for d in (self.graphs, self.previews, self.data_revs):
+            if old in d:
+                d[new] = d.pop(old)
+        for lay in self.figure_page.layouts:
+            for p in lay["panels"]:
+                if p.get("sheet") == old:
+                    p["sheet"] = new
+        self._loading = True
+        i = self.sheet.findText(old)
+        self.sheet.setItemText(i, new)
+        self._loading = False
+        if self.current_sheet == old:
+            self.current_sheet = new
+        self.mark_dirty()
+        self.navigator.refresh()
+        self._update_crumb()
+
+    def delete_sheet(self, name):
+        if name not in self.book or len(self.book) < 2:
+            return
+        n = len((self.graphs.get(name) or {"graphs": []})["graphs"])
+        used = sum(p.get("sheet") == name for lay in self.figure_page.layouts for p in lay["panels"])
+        if n or used:
+            QMessageBox.information(self, "Delete sheet", f"'{name}' has {n} graph{'s' if n != 1 else ''}"
+                                    + (f" and {used} figure panel{'s' if used != 1 else ''}" if used else "")
+                                    + ". Delete them first.")
+            return
+        if QMessageBox.question(self, "Delete sheet", f"Delete the sheet '{name}' and its data?") \
+                != QMessageBox.Yes:
+            return
+        self.leave_draft()
+        if self.current_sheet == name:
+            other = next(s for s in self.book if s != name)
+            self.open_sheet(other)
+        del self.book[name]
+        for d in (self.graphs, self.previews, self.data_revs):
+            d.pop(name, None)
+        self._loading = True
+        self.sheet.removeItem(self.sheet.findText(name))
+        self._loading = False
+        self.mark_dirty()
+        self.navigator.refresh()
+
+    def show_gallery(self):
+        if self.book:
+            self._go_view(3)
+
+    def show_table(self, sheet):
+        self.open_sheet(sheet)
+        self._go_view(1)
+
+    def draft_changed(self):
+        """True if the preview on screen holds changes of the user (made now, or remembered from before)."""
+        if not (self.draft and self.df is not None):
+            return False
+        if self._preview_restored:
+            return True
+        return self._draft_base is not None and self.full_state() != self._draft_base
+
+    def leave_draft(self):
+        """Before going elsewhere: the sheet keeps its preview (see _store_current), so nothing is lost."""
+        self._store_current()
+        return True
+
+    def reset_preview(self):
+        """Throw away the changes of the preview on screen: start again from the latest graph or a guess."""
+        if not self.draft or self.df is None:
+            return
+        self.previews.pop(self.current_sheet, None)
+        self.mark_dirty()
+        self._enter_draft()
+        self._changed_graphs()
+        self.schedule()
+        self.statusBar().showMessage("Preview reset.", 3000)
+
+    def keep_draft(self):
+        """The draft on screen becomes a graph of the project."""
+        if not self.draft or self.df is None:
+            return None
+        g = self._add_graph(self.current_sheet, self.full_state())
+        self.graphs[self.current_sheet]["current"] = len(self.graphs[self.current_sheet]["graphs"]) - 1
+        self.previews.pop(self.current_sheet, None)        # kept: the next preview starts from this graph
+        self.draft, self._draft_base, self._preview_restored = False, None, False
+        self._changed_graphs()
+        self.statusBar().showMessage(f"Graph '{g['name']}' added to the project.", 4000)
+        return g
+
+    def new_graph(self, sheet=None, duplicate=False, state=None, name=None):
+        """A new graph of ``sheet`` (default: the current one), shown at once."""
+        if sheet is not None and sheet != self.current_sheet:
+            self.open_sheet(sheet)
+        if self.df is None:
+            return None
+        if not duplicate and state is None and not self.leave_draft():
+            return None
+        self._go_view(0)
+        self._store_current()
+        cur = self.current_graph()
+        if state is None:
+            state = copy.deepcopy(self.full_state()) if duplicate else self._fresh_state(clean=True)
+        if duplicate and cur is not None and name is None:
+            name = None if cur.get("auto") else self._unique(cur["name"] + " copy")
+        g = self._add_graph(self.current_sheet, state, name, after=cur["id"] if cur else None)
+        e = self.graphs[self.current_sheet]
+        e["current"] = e["graphs"].index(g)
+        self.draft, self._draft_base = False, None
+        self.apply_state(g["state"])
+        self._changed_graphs()
+        self.schedule()
+        self.statusBar().showMessage(f"New graph '{g['name']}'.", 4000)
+        return g
+
+    def _unique(self, name):
+        taken = {g["name"] for g in (self._entry() or {"graphs": []})["graphs"]}
+        out, n = name, 1
+        while out in taken:
+            n += 1
+            out = f"{name} {n}"
+        return out
+
+    def duplicate_graph(self, gid=None):
+        if gid is not None:
+            self.open_graph(gid)
+        return self.new_graph(duplicate=True)
+
+    def rename_graph(self, gid=None):
+        from PySide6.QtWidgets import QInputDialog
+        g = self.find_graph(gid)[1] if gid else self.current_graph()
+        if g is None:
+            return
+        name, ok = QInputDialog.getText(self, "Rename graph", "Name:", text=g["name"])
+        if ok and name.strip():
+            g["name"] = name.strip()
+            g.pop("auto", None)
+            self.mark_dirty()
+            self._changed_graphs()
+
+    def delete_graph(self, gid=None):
+        gid = gid or (self.current_graph() or {}).get("id")
+        if gid:
+            self.mark_dirty()
+        sheet, g = self.find_graph(gid) if gid else (None, None)
+        if g is None:
+            return
+        used = self.figure_page.panels_using(g["id"])
+        msg = f"Delete the graph '{g['name']}'?"
+        if used:
+            msg += (f"\n\nIt is used in {used} figure panel{'s' if used > 1 else ''}; they keep its last look "
+                    "but no longer follow changes.")
+        if QMessageBox.question(self, "Delete graph", msg) != QMessageBox.Yes:
+            return
+        showing = self.current_graph() is g
+        self.figure_page.unlink(g["id"])
+        e = self.graphs[sheet]
+        i = e["graphs"].index(g)
+        del e["graphs"][i]
+        self.graph_order = [x for x in self.graph_order if x != g["id"]]
+        if e["current"] >= i:
+            e["current"] = max(0, e["current"] - 1)
+        if showing:
+            if e["graphs"]:
+                self.apply_state(e["graphs"][e["current"]]["state"])
+            else:                                 # the sheet's last graph: show a draft again
+                self.draft, self._draft_base, self._preview_restored = True, None, False
+                self._update_draft_label()
+            self.schedule()
+        self._changed_graphs()
+
+    def move_graph(self, gid, target, after=False):
+        """Reorder the graph list (drag in the navigator); target None = to the end."""
+        self.all_graphs()
+        if gid not in self.graph_order or gid == target:
+            return
+        self.mark_dirty()
+        self.graph_order.remove(gid)
+        if target in self.graph_order:
+            pos = self.graph_order.index(target) + (1 if after else 0)
+        else:
+            pos = len(self.graph_order)
+        self.graph_order.insert(pos, gid)
+        self.navigator.refresh()
+
+    def add_graph_to_figure(self, gid, index):
+        """Add a graph as a panel of figure ``index`` (None: a new figure), then show the figure."""
+        fp = self.figure_page
+        if index is None:
+            fp.new_layout()
+            index = len(fp.layouts) - 1
+        fp.index = index
+        fp._fill()
+        fp.add_graph(gid)
+        self.open_figure(index)
+
+    def same_graph_for(self, gid, sheet):
+        """The same graph (all settings) for another sheet: columns matched by name, else by position."""
+        src_sheet, g = self.find_graph(gid)
+        if g is None or sheet not in self.book:
+            return None
+        old, new = self.book[src_sheet], self.book[sheet]
+        old_cols, new_cols = [str(c) for c in old.columns], [str(c) for c in new.columns]
+
+        def match(name, numeric=False):
+            if name in (None, "", "(none)"):
+                return name
+            if name in new_cols:
+                return name
+            if name in old_cols and old_cols.index(name) < len(new_cols):
+                return new_cols[old_cols.index(name)]
+            return "(none)"
+        st_ = copy.deepcopy(g["state"])
+        c = st_.setdefault("columns", {})
+        for k in ("x", "group", "replicate", "error"):
+            if k in c:
+                c[k] = match(c[k])
+        c["y"] = [m for m in (match(y) for y in c.get("y", [])) if m not in (None, "", "(none)")]
+        c["errors"] = {}
+        st_.setdefault("graph", {})["categories"] = {}      # category names belong to the old data
+        for k in ("control", "pairs"):
+            st_.get("stats", {}).pop(k, None)
+        st_.get("process", {}).pop("reference", None)
+        self.open_sheet(sheet)
+        out = self.new_graph(state=st_, name=None if g.get("auto") else self._unique(f"{g['name']} ({sheet})"))
+        self.statusBar().showMessage(f"Made '{g['name']}' for {sheet}: check the columns in Format › Data.", 6000)
+        return out
+
+    def _go_view(self, index):
+        """0 graph, 1 data table, 2 figure, 3 gallery of all graphs."""
+        if index != 2:
+            self.edit_banner.setVisible(self.edit_banner.isVisible() and index == 0)
+        self.tabs.setCurrentIndex(index)
+        for i, b in self.view_buttons.items():
+            b.setChecked(i == index)
+        self.copy_table_btn.setVisible(index == 1)
+        self.view_bar.setVisible(index != 2 and self.df is not None)
+        if index == 3:
+            self._store_current()
+            self.gallery.refresh()
+        self._update_crumb()
+        self.navigator.show_current()
+
+    def _update_crumb(self):
+        if self.df is None:
+            self.crumb.setText("")
+            return
+        import html
+        if self.tabs.currentWidget() is self.gallery:
+            n = len(self.graph_order)
+            self.crumb.setText(f"Project  ›  <b>All graphs</b> ({n})  ·  click one to edit it")
+            return
+        g = self.current_graph()
+        name = html.escape(g["name"]) if g else "<i>preview</i>"
+        self.crumb.setText(f"{html.escape(str(self.current_sheet))}  ›  <b>{name}</b>")
+
+    def _enter_draft(self):
+        """Show the preview of the current sheet: a copy of its latest graph (like Duplicate, but not in the
+        list until kept), or a first guess. Its changes never touch the graphs already kept."""
+        e = self._entry()
+        self.draft, self._draft_base = True, None
+        saved = self.previews.get(self.current_sheet)
+        self._preview_restored = saved is not None
+        if saved is not None:
+            self.apply_state(copy.deepcopy(saved))
+        elif e and e["graphs"]:
+            self.apply_state(copy.deepcopy(e["graphs"][e["current"]]["state"]))
+        else:
+            self._fresh_state()
+        self._update_draft_label()
+
+    def _update_draft_label(self):
+        import html
+        e = self._entry()
+        src = e["graphs"][e["current"]]["name"] if e and e["graphs"] else None
+        start = (f"a copy of <b>{html.escape(src)}</b>" if src else "a first guess from the data")
+        if self._preview_restored:
+            start = "your changes from before"
+        self.draft_label.setText(f"<b>Preview of this sheet</b>, with {start}. It never changes your graphs; "
+                                 "<b>Keep as graph</b> adds it as a new one.")
+        self.reset_btn.setVisible(self._preview_restored or self.draft_changed())
+
+    def _sheet_changed(self, name):
+        if self._loading or name not in self.book:
+            return
+        self._store_current()
+        self.current_sheet = name
+        self.df = self.book[name]
+        self.table_model.set_frame(self.df)
+        self.table.resizeColumnsToContents()
+        e = self.graphs.get(name)
+        show_graph, self._show_graph = self._show_graph, False
+        if show_graph and e and e["graphs"]:
+            self.draft = False
+            self.apply_state(e["graphs"][e["current"]]["state"])
+        else:
+            self._enter_draft()
+        self._changed_graphs()
+        self.view_bar.setVisible(self.tabs.currentIndex() != 2)
+        if not self.draft:          # a draft's message says what was guessed
+            self.statusBar().showMessage(f"{name}: {len(self.df)} rows × {len(self.df.columns)} columns")
+        self.schedule()
+
+
+    def _replicate_changed(self, name):
+        """A replicate column cannot also be the group: picking it switches the group off."""
+        if name != "(none)" and self.group_col.currentText() == name:
+            self.group_col.setCurrentText("(none)")
+        self.schedule()
+
+    def _guess_columns(self):
+        """A first choice of graph type and columns from the layout of the sheet (see guess.py)."""
+        from .. import guess as guess_lib
+        df = self.df
+        cols = [str(c) for c in df.columns]
+        numeric = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+        g = guess_lib.guess(df)
+        name = lambda c: str(c) if c is not None else "(none)"   # noqa: E731
+        self._loading = True
+        self.x_col.clear()
+        self.x_col.addItems(cols)
+        self.x_col.setCurrentText(name(g["x"]) if g["x"] is not None else (cols[0] if cols else ""))
+        self.group_col.clear()
+        self.group_col.addItems(["(none)"] + cols)
+        self.group_col.setCurrentText(name(g["group"]))
+        self.rep_col.clear()
+        self.rep_col.addItems(["(none)"] + cols)
+        self.rep_col.setCurrentText(name(g["replicate"]))
+        self.err_col.clear()
+        self.err_col.addItems(["(none)"] + [str(c) for c in numeric])
+        self.y_cols.clear()
+        for c in numeric:   # only numeric columns can be plotted as values
+            item = QListWidgetItem(str(c))
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if c in g["y"] else Qt.Unchecked)
+            self.y_cols.addItem(item)
+        kind, current = g["kind"], self.kind.currentText()
+        if kind == "Bar" and current in plotting.CATEGORICAL:
+            kind = current                  # bar, box, violin or scatter dot: the user's own choice stays
+        self.kind.setCurrentText(kind)
+        if g["heat_mode"]:
+            self.graph_panel.heat_mode.setCurrentText(g["heat_mode"])
+        self.graph_panel._y2_wanted = [str(c) for c in g["y2"]]
+        self._loading = False
+        self._update_visibility()
+        self.statusBar().showMessage(f"{self.current_sheet}: drawn as {kind.lower()} ({g['why']}). "
+                                     "Change the type in Format › Graph if it is not right.", 8000)
+
+    # --------------------------------------------------------------- render
+    def schedule(self, *_):
+        if not self._loading:
+            self.timer.start()
+
+    def spec(self):
+        return state_lib.spec_from_state(self.full_state(), self.df)
+
+    def render(self):
+        if self.df is None:
+            return
+        spec = self.spec()
+        self._update_groups(spec)     # controls and groups first: they may complete the settings
+        spec = self.spec()
+        try:
+            self.last_result = plotting.render(self.df, spec, self.fig, self.models)
+            self.error_box.hide()
+        except Exception as e:
+            self.last_result = None
+            self.fig.clear()
+            self.error_label.setText(f"Cannot draw this graph: {e}")
+            self.error_box.show()
+        self._apply_zoom()
+        self._show_results(spec)
+        self._push_history()
+        if self.last_result is not None:
+            names = self.last_result.groups
+            self.graph_panel.swatches.grouped = self.last_result.grouped
+            self.graph_panel.swatches.set_groups(names, plotting.group_colors(spec, names,
+                                                                               self.last_result.grouped))
+
+    def _apply_zoom(self, *_):
+        if self.df is None or not self.fig.axes:
+            self.canvas.clear()
+            return
+        z = float(self.zoom.currentText().rstrip("%")) / 100
+        ratio = self.devicePixelRatioF()
+        buf = io.BytesIO()
+        self.fig.savefig(buf, format="png", dpi=96 * z * ratio, facecolor="white")
+        pix = QPixmap()
+        pix.loadFromData(buf.getvalue(), "PNG")
+        pix.setDevicePixelRatio(ratio)
+        self.canvas.setPixmap(pix)
+        self.canvas.setFixedSize(pix.size() / ratio)
+        sw = self.graph_panel.swatches
+        self.canvas.set_figure(self.fig if self.last_result is not None else None,
+                               categorical=self.kind.currentText() in plotting.CATEGORICAL,
+                               groups=dict(zip(sw.names, sw.colors)) if sw.grouped else {})
+
+    # ------------------------------------------------- click on the graph
+    def _show_section(self, section, focus=None):
+        """Bring a Format section into view: its tab, unfolded, scrolled to and briefly highlighted."""
+        from PySide6.QtWidgets import QScrollArea as _SA
+        if not self.format_dock.isVisible():
+            self.format_dock.show()
+        for i in range(self.format_tabs.count()):
+            page = self.format_tabs.widget(i)
+            if page is section or page.isAncestorOf(section):
+                self.format_tabs.setCurrentIndex(i)
+                break
+        if hasattr(section, "setChecked") and section.isCheckable():
+            section.setChecked(True)
+        area = section.parent()
+        while area is not None and not isinstance(area, _SA):
+            area = area.parent()
+        if area is not None:
+            QTimer.singleShot(0, lambda: area.ensureWidgetVisible(focus or section, 0, 40))
+        section.setProperty("flash", True)
+        section.style().unpolish(section)
+        section.style().polish(section)
+
+        def unflash():
+            section.setProperty("flash", False)
+            section.style().unpolish(section)
+            section.style().polish(section)
+        QTimer.singleShot(900, unflash)
+        if focus is not None:
+            focus.setFocus(Qt.MouseFocusReason)
+            if hasattr(focus, "selectAll"):
+                focus.selectAll()
+
+    def _edit_target(self, t):
+        """A click on the graph: open the settings of what was clicked."""
+        gp, kind = self.graph_panel, t.get("kind")
+        label_box = gp.title.parent()
+        while label_box is not None and not isinstance(label_box, Section):
+            label_box = label_box.parent()
+        sections = {
+            "title": (label_box, gp.title), "x_label": (label_box, gp.x_label), "y_label": (label_box, gp.y_label),
+            "y2_label": (gp.y2_box, gp.y2_label), "x_axis": (gp.x_axis_box, None),
+            "categories": (gp.cat_box, None), "y_axis": (gp.y_axis_box, None), "y2_axis": (gp.y2_box, None),
+            "legend": (gp.legend_box, gp.legend), "band": (gp.band_box, None), "colorbar": (gp.heat_box, None),
+            "plot": (gp.size_box, None),
+        }
+        if kind == "stats":
+            self._show_section(self.stats_page)
+        elif kind == "fit":
+            self._show_section(self.fit_page)
+        elif kind == "data":
+            if t.get("group"):
+                self._show_section(gp.colours_box)
+                gp.swatches.pick(t["group"])
+            else:
+                self._show_section(gp.detail_box)
+        elif kind in sections:
+            box, focus = sections[kind]
+            if box is not None:
+                self._show_section(box, focus)
+
+    def _legend_moved(self, pos):
+        gp = self.graph_panel
+        gp.legend_pos = list(pos)
+        gp.legend.blockSignals(True)
+        gp.legend.setCurrentText(plotting.LEGEND_DRAGGED)
+        gp.legend.blockSignals(False)
+        self.statusBar().showMessage("Legend moved. Choose a position in Style › Legend to put it back.", 5000)
+        self.render()
+
+    def _show_results(self, spec):
+        r = self.last_result
+        if r is None:
+            self.results.set_results()
+            return
+        message = ""
+        stats_text = ""
+        if r.analysis:
+            stats_text = r.analysis
+        elif spec.kind not in plotting.CATEGORICAL:
+            message = "Statistics are available for Bar, Box, Violin and Scatter dot graphs."
+        elif r.stats is not None:
+            stats_text = r.stats.report()
+        else:
+            message = "Statistics are switched off (Format › Statistics)."
+        self.results.set_results(stats=r.stats, stats_text=stats_text,
+                                 fit=r.fit_report, fit_text=r.fit_text if r.fit_report is not None else "",
+                                 notes=r.notes, message=message,
+                                 level=fitting.parse_level(self.fit_panel.level.currentText()))
+
+    def _comparison_selected(self, index):
+        if self.tabs.currentIndex() != 0:
+            return
+        shown = self.canvas.mark_comparison(index if index >= 0 else None)
+        if index >= 0 and not shown:
+            self.statusBar().showMessage("This comparison is not drawn on the graph (Format › Statistics › "
+                                         "show ns, or the brackets are switched off).", 5000)
+
+    @property
+    def stats_text(self):           # the plain-text reports (scripts and tests read them)
+        return _Plain(self.results.texts["stats"])
+
+    @property
+    def fit_text(self):
+        return _Plain(self.results.texts["fit"])
+
+    COLUMN_NAMES = {   # Data panel field names per graph type
+        "Contingency": ("Condition (X)", "Count column", "Outcome"),
+        "Survival": ("Time (X)", "Event (1 / 0)", "Group by"),
+        "Estimation": ("Categories (X)", "Values (Y)", "Group by"),
+    }
+
+    def _update_visibility(self, *_):
+        kind = self.kind.currentText()
+        names = self.COLUMN_NAMES.get(kind, ("X / categories", "Values (Y)", "Group by"))
+        for w, text in zip((self.x_col, self.y_cols, self.group_col), names):
+            lab = self.columns_form.labelForField(w)
+            if lab is not None:
+                lab.setText(text)
+        self.columns_form.setRowVisible(self.group_col, kind != "Estimation")
+        self.columns_form.setRowVisible(self.rep_col, kind not in ("Contingency", "Survival"))
+        self.columns_form.setRowVisible(self.err_row, kind == "XY")
+        ys = sum(self.y_cols.item(i).checkState() == Qt.Checked for i in range(self.y_cols.count()))
+        self.err_each.setVisible(ys > 1)
+        self.err_col.setEnabled(ys <= 1)
+        stats_why = "" if kind in plotting.CATEGORICAL else {
+            "XY": "Statistics compare groups of values: use a bar, box, violin or scatter dot graph. For XY "
+                  "data, the <b>Curve fit</b> tab fits models and, for straight lines, tests the slope, "
+                  "the correlation and whether lines differ.",
+            "XY two Y axes": "Statistics compare groups of values: use a bar, box, violin or scatter dot graph.",
+            "Histogram": "A histogram reports normality tests for each group in <b>Results</b>.",
+            "Heatmap": "A correlation heatmap reports the correlations and their p values in "
+                       "<b>Results</b>.",
+        }.get(kind, f"{kind} graphs have their own tests: set them in <b>Format › Graph › {kind}</b>; the "
+                    "results are in <b>Results</b>.")
+        fit_why = "" if kind == "XY" else (
+            "Curve fitting works on XY graphs with one Y axis: choose <b>Format › Graph › Type › XY</b>."
+            if kind == "XY two Y axes" else
+            "Curve fitting (dose-response, binding, kinetics, straight lines …) works on XY graphs: choose "
+            "<b>Format › Graph › Type › XY</b>.")
+        for page, panel, why in ((self.stats_page, self.stats_panel, stats_why),
+                                 (self.fit_page, self.fit_panel, fit_why)):
+            page.note.setText(why)
+            page.note.setVisible(bool(why))
+            panel.setEnabled(not why)
+
+    def _assign_error_columns(self):
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout
+        ys = [self.y_cols.item(i).text() for i in range(self.y_cols.count())
+              if self.y_cols.item(i).checkState() == Qt.Checked]
+        numeric = [str(c) for c in self.df.columns if pd.api.types.is_numeric_dtype(self.df[c])]
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Error column of each Y column")
+        form = QFormLayout(dlg)
+        form.addRow(QLabel("The SD or SEM of each point, e.g. from another program.", wordWrap=True))
+        boxes = {}
+        for y in ys:
+            cb = _combo(["(none)"] + [n for n in numeric if n != y])
+            cb.setCurrentText(self.error_cols.get(y, "(none)"))
+            boxes[y] = cb
+            form.addRow(y, cb)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        form.addRow(bb)
+        if dlg.exec() == QDialog.Accepted:
+            self.error_cols = {y: cb.currentText() for y, cb in boxes.items() if cb.currentText() != "(none)"}
+            self.schedule()
+
+    def _update_groups(self, spec):
+        """Tell the statistics and normalise panels which groups / controls exist."""
+        if spec.kind in plotting.OWN_DATA:      # categories straight from the columns (text outcomes too)
+            from ..core import stats as st
+            df = self.df
+            xs = st._level_order(df[spec.x].dropna()) if spec.kind != "Survival" and spec.x in df.columns else []
+            gs = st._level_order(df[spec.group].dropna()) if spec.group and spec.group in df.columns and \
+                spec.kind != "Estimation" else []
+            self.graph_panel.set_categories(xs, gs)
+            return
+        try:
+            data, x, value, hue = plotting.long_data(self.df, spec)
+            if spec.kind == "XY two Y axes":
+                self.graph_panel.set_y2_series(plotting.dual_series(data, hue))
+            if spec.kind in plotting.CATEGORICAL:
+                from ..core import stats as st
+                self.graph_panel.set_categories(st._level_order(data[x]),
+                                                st._level_order(data[hue]) if hue else [])
+                v = pd.to_numeric(data[value], errors="coerce")
+                self.graph_panel.set_category_values(
+                    v.groupby(data[x].astype(str)).mean().to_dict(),
+                    v.groupby(data[hue].astype(str)).mean().to_dict() if hue else {})
+            self.process_panel.set_references(transform.reference_options(data, x, hue),
+                                              bool(spec.replicate))
+        except Exception:
+            pass
+        if spec.kind not in plotting.CATEGORICAL:
+            return
+        try:
+            data, x, value, hue = plotting.long_data(self.df, spec)
+            self.stats_panel.set_groups(st._level_order(data[hue]) if hue else st._level_order(data[x]))
+        except Exception:
+            pass
+
+    def estimate_starts(self):
+        """Fill the start values from the data (first group, or all data)."""
+        spec = self.spec()
+        model_name = self.fit_panel.model.currentText()
+        model = self.models.get(model_name)
+        if self.df is None or model is None:
+            return
+        try:
+            data, x, value, hue = plotting.long_data(self.df, spec)
+            d = data.copy()
+            d[x] = pd.to_numeric(d[x], errors="coerce")
+            d = d.dropna(subset=[x, value])
+            if hue:
+                d = d[d[hue] == st._level_order(d[hue])[0]]
+            names = [p[0] for p in model["parameters"]]
+            state = self.fit_panel.param_state()
+            current = [state[n]["start"] if state[n]["start"] is not None else float(p[1])
+                       for n, p in zip(names, model["parameters"])]
+            fixed = [state[n]["fixed"] for n in names]
+            func = fitting.build_model_function(model["formula"], names)
+            values, source = fitting.estimate_initial_values(model_name, names, d[x].to_numpy(float),
+                                                             d[value].to_numpy(float), current, func, fixed)
+            self.fit_panel.set_starts(values)
+            self.statusBar().showMessage("Start values estimated from the data"
+                                         + (f" (group '{st._level_order(data[hue])[0]}')" if hue else ""), 5000)
+        except Exception as e:
+            QMessageBox.warning(self, "Estimate start values", str(e))
+
+    def edit_models(self):
+        dlg = ModelEditor(self, self.models, self.builtin_models, self.fit_panel.model.currentText())
+        dlg.exec()
+        if dlg.changed:
+            self.models, self.builtin_models = model_lib.load_all()
+            self.fit_panel.set_models(self.models)
+
+    def _show_welcome(self, on):
+        self.graph_stack.setCurrentIndex(0 if on else 1)
+        for a in (self.act_export, self.act_copy, self.act_save, self.act_save_as):
+            a.setEnabled(not on)
+
+    # ----------------------------------------------------- state / projects
+    def full_state(self):
+        ys = [self.y_cols.item(i).text() for i in range(self.y_cols.count())
+              if self.y_cols.item(i).checkState() == Qt.Checked]
+        return {"columns": {"x": self.x_col.currentText(), "y": ys, "group": self.group_col.currentText(),
+                            "replicate": self.rep_col.currentText(), "error": self.err_col.currentText(),
+                            "errors": dict(self.error_cols)},
+                "graph": self.graph_panel.state(), "stats": self.stats_panel.state(),
+                "fit": self.fit_panel.state(), "process": self.process_panel.state()}
+
+    def apply_state(self, state):
+        self._loading = True
+        try:
+            cols = [str(c) for c in self.df.columns]
+            numeric = [str(c) for c in self.df.columns if pd.api.types.is_numeric_dtype(self.df[c])]
+            c = state.get("columns", {})
+            self.x_col.clear()
+            self.x_col.addItems(cols)
+            self.x_col.setCurrentText(c.get("x", cols[0] if cols else ""))
+            self.group_col.clear()
+            self.group_col.addItems(["(none)"] + cols)
+            self.group_col.setCurrentText(c.get("group", "(none)"))
+            self.rep_col.clear()
+            self.rep_col.addItems(["(none)"] + cols)
+            self.rep_col.setCurrentText(c.get("replicate", "(none)"))
+            self.err_col.clear()
+            self.err_col.addItems(["(none)"] + numeric)
+            self.err_col.setCurrentText(c.get("error", "(none)"))
+            self.error_cols = dict(c.get("errors") or {})
+            self.y_cols.clear()
+            for name in numeric:
+                item = QListWidgetItem(name)
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if name in c.get("y", []) else Qt.Unchecked)
+                self.y_cols.addItem(item)
+            # missing settings (older projects) take their default, never the previous graph's value
+            graph = settings_lib.defaults()
+            graph.update(state.get("graph", {}))
+            self.graph_panel.set_state(graph)
+            self.stats_panel.set_state(state.get("stats", {}))
+            self.fit_panel.set_state(state.get("fit", {}))
+            self.process_panel.set_state(state.get("process", {}))
+        finally:
+            self._loading = False
+        self._update_visibility()
+
+    def save_project(self, ask=False):
+        """Save the project; True when it was saved."""
+        if self.df is None:
+            return False
+        self.leave_draft()                # the preview on screen is saved with the project
+        path = self.project_path
+        if ask or not path:
+            base = Path(self.file_path).with_suffix(project.SUFFIX) if self.file_path else Path.home() / "graph.explot"
+            path, _ = QFileDialog.getSaveFileName(self, "Save project", str(base), "ExPlot project (*.explot)")
+            if not path:
+                return False
+            if not path.lower().endswith(project.SUFFIX):
+                path += project.SUFFIX
+        self._store_current()
+        try:
+            source = os.path.basename(self.file_path) if self.file_path and self.file_path != path else ""
+            project.save(path, self.book, self.project_state(), source)
+        except Exception as e:
+            QMessageBox.critical(self, "Save failed", str(e))
+            return False
+        self.project_path = self.file_path = path
+        self._dirty = False
+        self._discard_autosave()
+        self.file_label.setText(os.path.basename(path))
+        self._add_recent(path)
+        self._update_title()
+        self.statusBar().showMessage(f"Saved {path}", 5000)
+        return True
+
+    def project_state(self):
+        """Everything of the project except the data, as saved in the project file."""
+        self._store_current()
+        self.all_graphs()
+        return {"current": self.current_sheet, "sheets": self.graphs, "order": self.graph_order,
+                "layouts": self.figure_page.state(), "previews": self.previews}
+
+    # ------------------------------------------------- unsaved changes, autosave
+    def mark_dirty(self, *_):
+        if self._loading or not self.book:
+            return
+        self._changes += 1
+        if not self._dirty:
+            self._dirty = True
+            self.setWindowModified(True)
+
+    def maybe_save(self):
+        """Before the project is closed: save, don't save, or stay (False)."""
+        if not self._dirty or not self.book:
+            return True
+        name = os.path.basename(self.project_path or self.file_path or "") or "this project"
+        box = QMessageBox(QMessageBox.Warning, "Unsaved changes",
+                          f"Do you want to save the changes to {name}?", parent=self)
+        box.setInformativeText("Your graphs, previews and figures are lost if you don't save them.")
+        save = box.addButton("Save…" if not self.project_path else "Save", QMessageBox.AcceptRole)
+        dont = box.addButton("Don't save", QMessageBox.DestructiveRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(save)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is save:
+            return self.save_project()
+        if clicked is dont:
+            self._discard_autosave()
+            return True
+        return False
+
+    @staticmethod
+    def recovery_dir():
+        return model_lib.config_dir() / "recovery"
+
+    def _autosave_path(self):
+        return self.recovery_dir() / f"autosave-{os.getpid()}.explot"
+
+    def autosave(self):
+        """Write unsaved work to the recovery folder (every minute while there are changes)."""
+        if not self._dirty or not self.book or self._changes == self._autosaved or self.df is None:
+            return
+        import json
+        import time
+        path = self._autosave_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            project.save(str(path), self.book, copy.deepcopy(self.project_state()),
+                         os.path.basename(self.file_path or ""))
+            meta = {"pid": os.getpid(), "time": time.time(), "file": self.file_path or "",
+                    "project": self.project_path or ""}
+            path.with_suffix(".json").write_text(json.dumps(meta), encoding="utf-8")
+            self._autosaved = self._changes
+        except Exception as e:          # never interrupt the user for a failed backup
+            self.statusBar().showMessage(f"Autosave failed: {e}", 5000)
+
+    def _discard_autosave(self):
+        p = self._autosave_path()
+        for f in (p, p.with_suffix(".json")):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
+    @classmethod
+    def orphaned_autosaves(cls):
+        """Autosaves left by ExPlot windows that are no longer running: [(project path, meta)]."""
+        import json
+        out = []
+        d = cls.recovery_dir()
+        for meta_path in sorted(d.glob("autosave-*.json")) if d.is_dir() else []:
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                pid = int(meta.get("pid", 0))
+            except (OSError, ValueError):
+                continue
+            if pid == os.getpid() or _alive(pid):
+                continue
+            proj = meta_path.with_suffix(".explot")
+            if proj.exists():
+                out.append((proj, meta))
+        return out
+
+    def offer_recovery(self):
+        """At start: unsaved work of a session that ended without closing (crash, power loss)."""
+        import time
+        for proj, meta in self.orphaned_autosaves():
+            name = os.path.basename(meta.get("project") or meta.get("file") or "") or "an unsaved project"
+            when = time.strftime("%d %b %Y, %H:%M", time.localtime(meta.get("time", 0)))
+            box = QMessageBox(QMessageBox.Question, "Recover unsaved work",
+                              f"ExPlot did not close normally. Unsaved work on {name} from {when} "
+                              "was kept.", parent=self)
+            box.setInformativeText("Open it now? You can then save it where you like.")
+            restore = box.addButton("Open recovered work", QMessageBox.AcceptRole)
+            discard = box.addButton("Discard it", QMessageBox.DestructiveRole)
+            box.addButton("Decide later", QMessageBox.RejectRole)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is restore:
+                if self.load_file(str(proj)) is not False:
+                    self.project_path = meta.get("project") or None
+                    self.file_path = meta.get("project") or meta.get("file") or None
+                    self.file_label.setText(name + " (recovered)")
+                    self._dirty = True
+                    self._changes += 1
+                    self._update_title()
+                    for f in (proj, proj.with_suffix(".json")):
+                        f.unlink(missing_ok=True)
+                    self.statusBar().showMessage("Recovered work opened: save it to keep it.", 8000)
+                return
+            if clicked is discard:
+                for f in (proj, proj.with_suffix(".json")):
+                    f.unlink(missing_ok=True)
+
+    def _update_title(self):
+        name = os.path.basename(self.project_path or self.file_path or "") or ("Untitled" if self.book else "")
+        self.setWindowTitle(f"{name}[*] – {APP_NAME}" if name else APP_NAME)
+        self.setWindowModified(self._dirty)
+
+    def _recent(self):
+        return [p for p in (self.settings.value("recent", [], type=list) or []) if os.path.exists(p)]
+
+    def _add_recent(self, path):
+        if str(self.recovery_dir()) in str(Path(path).resolve()):
+            return
+        if Path(path).resolve() == SAMPLE.resolve():
+            return
+        paths = [path] + [p for p in self._recent() if p != path]
+        self.settings.setValue("recent", paths[:MAX_RECENT])
+        self._fill_recent()
+
+    def _fill_recent(self):
+        self.recent_menu.clear()
+        paths = self._recent()
+        for p in paths:
+            self.recent_menu.addAction(os.path.basename(p), lambda p=p: self.load_file(p)).setToolTip(p)
+        self.recent_menu.setEnabled(bool(paths))
+
+    def _push_history(self):
+        if self._restoring or self.df is None:
+            return
+        if self.draft:
+            st_ = self.full_state()
+            if self._draft_base is None:
+                self._draft_base = st_          # the draft as first drawn
+                return
+            self.reset_btn.setVisible(self.draft_changed())
+            if st_ == self._draft_base:
+                return
+            if not self.history or self.history[-1][:2] != (self.current_sheet, None) or \
+                    self.history[-1][2] != st_:
+                self.mark_dirty()               # the sheet's preview was edited (it is saved with the project)
+        g = self.current_graph()
+        if g is not None:
+            kind = self.kind.currentText()
+            if g.get("auto"):
+                name = self._auto_name(self.current_sheet, kind, g["id"])
+                if name != g["name"]:
+                    g["name"] = name
+            sig = (g["id"], g["name"], kind)
+            if sig != self._nav_sig:
+                self._nav_sig = sig
+                g["state"] = self.full_state()
+                self.navigator.refresh()
+                self._update_crumb()
+        snap = (self.current_sheet, g["id"] if g else None, self.full_state())
+        if self.history and self.history[-1] == snap:
+            return
+        if self.history and self.history[-1][:2] == snap[:2]:
+            self.mark_dirty()                   # the graph (or preview) on screen was edited
+        self.history.append(snap)
+        self.history = self.history[-100:]
+        self.future = []
+        self._update_undo()
+
+    def _update_undo(self):
+        self.act_undo.setEnabled(len(self.history) > 1)
+        self.act_redo.setEnabled(bool(self.future))
+
+    def _restore(self, snap):
+        sheet, gid, state = snap
+        self.mark_dirty()
+        self._restoring = True
+        try:
+            cur = self.current_graph()
+            if gid is None and sheet != self.current_sheet and sheet in self.book:
+                self.sheet.setCurrentText(sheet)
+            elif gid is None and not self.draft:     # back to the sheet's preview
+                self._store_current()
+                self.draft = True
+                self._update_draft_label()
+                self._changed_graphs()
+            if gid is not None and (cur is None or cur["id"] != gid):
+                _, g = self.find_graph(gid)
+                if g is not None:
+                    g["state"] = state
+                    self.open_graph(gid)
+            self.apply_state(state)
+            self.render()
+        finally:
+            self._restoring = False
+        self._update_undo()
+
+    def undo(self):
+        if self.tabs.currentIndex() == 1:            # in the table: undo the last data change
+            if self.table_model.undo():
+                return
+        if len(self.history) > 1:
+            self.future.append(self.history.pop())
+            self._restore(self.history[-1])
+
+    def redo(self):
+        if self.tabs.currentIndex() == 1 and self.table_model.redo():
+            return
+        if self.future:
+            self.history.append(self.future.pop())
+            self._restore(self.history[-1])
+
+    # ------------------------------------------------------------ default style
+    def _apply_default_style(self):
+        d = defaults.load()
+        if d["graph"]:
+            self.graph_panel.set_state(d["graph"])
+        if d["stats"]:
+            self.stats_panel.set_state(d["stats"])
+
+    def save_default_style(self):
+        d = defaults.save(self.graph_panel.state(), self.stats_panel.state())
+        self.statusBar().showMessage(f"Default style saved ({len(d['graph']) + len(d['stats'])} settings): new "
+                                     "graphs start with it.", 6000)
+
+    def reset_default_style(self):
+        defaults.clear()
+        from .panels import GraphPanel, StatsPanel
+        fresh_g, fresh_s = GraphPanel(plotting), StatsPanel()
+        g, st = fresh_g.state(), fresh_s.state()
+        fresh_g.deleteLater()
+        fresh_s.deleteLater()
+        self.graph_panel.set_state({k: g[k] for k in defaults.GRAPH_KEYS if k in g})
+        self.stats_panel.set_state({k: st[k] for k in defaults.STATS_KEYS if k in st})
+        self.schedule()
+        self.statusBar().showMessage("Built-in default style restored.", 5000)
+
+    def _active_figure(self):
+        """(figure, name) of what the user is looking at: the figure layout or the single graph."""
+        if self.tabs.currentWidget() is self.figure_page:
+            if not self.figure_page.has_panels():
+                return None, ""
+            return self.figure_page.fig, self.figure_page.layout["name"].replace(" ", "_")
+        if self.df is None or self.last_result is None:
+            return None, ""
+        e, g = self._entry(), self.current_graph()
+        name = self.sheet.currentText()
+        if e and g and len(e["graphs"]) > 1:
+            name += "_" + g["name"]
+        return self.fig, re.sub(r"[^\w.-]+", "_", name).strip("_")
+
+    def _tab_changed(self, index):
+        """The Figure tab has its own settings: Format and Results make room while it is shown."""
+        on_figure = self.tabs.widget(index) in (self.figure_page, self.gallery)    # overviews: no Format
+        self.view_bar.setVisible(self.tabs.widget(index) is not self.figure_page and self.df is not None)
+        if on_figure:
+            self.draft_banner.hide()
+        else:
+            self.draft_banner.setVisible(self.draft and self.df is not None)
+        if on_figure and self._hidden_for_figure is None:
+            self._hidden_for_figure = [d for d in (self.format_dock, self.results_dock) if d.isVisible()]
+            for d in self._hidden_for_figure:
+                d.hide()
+        elif not on_figure and self._hidden_for_figure is not None:
+            for d in self._hidden_for_figure:
+                d.show()
+            self._hidden_for_figure = None
+
+    def edit_panel(self, gid, name="the panel"):
+        """Open the graph of a figure panel; a banner leads back to the figure."""
+        if not self.open_graph(gid):
+            QMessageBox.warning(self, "Edit panel", "The graph of this panel is no longer in the project.")
+            return
+        self.edit_banner_label.setText(f"<b>Editing the graph of {name}.</b>  Changes show in the figure "
+                                       "right away (Edit › Undo takes them back).")
+        self.edit_banner.show()
+
+    def graph_from_panel(self, sheet, state, name):
+        """A graph made from a figure panel that is not linked to one (older projects): returns its id."""
+        if sheet not in self.book:
+            return None
+        for sh, g in self.all_graphs():         # the same as a graph of the sheet: link to that one
+            if sh == sheet and g["state"] == state:
+                return g["id"]
+        g = self.new_graph(sheet=sheet, state=state, name=name)
+        return g["id"] if g else None
+
+    def _back_to_figure(self):
+        self.edit_banner.hide()
+        self._go_view(2)
+
+    def _fill_copy_menu(self):
+        from . import clipboard
+        m = self.copy_menu
+        m.clear()
+        last = self.settings.value("copy_format", clipboard.DEFAULT)
+        group = QActionGroup(m)                 # one tick: the format Ctrl+Shift+C uses
+        for key, (text, where) in clipboard.FORMATS.items():
+            from . import preferences as prefs
+            if key == "png":
+                text = f"{text} ({prefs.dpi(self.settings)} dpi)"
+            a = m.addAction(f"{text}\t{where}", lambda k=key: self.copy_graph(k))
+            a.setCheckable(True)
+            group.addAction(a)
+            a.setChecked(key == last)
+            a.setToolTip(f"Pastes well into {where}")
+        m.addSeparator()
+        note = m.addAction("Ctrl+Shift+C copies in the ticked format")
+        note.setEnabled(False)
+
+    def copy_graph(self, key=None):
+        """Copy the graph shown (or the figure) in format ``key``; without one, in the format used last."""
+        from . import clipboard
+        if not isinstance(key, str) or key not in clipboard.FORMATS:
+            key = self.settings.value("copy_format", clipboard.DEFAULT)
+            key = key if key in clipboard.FORMATS else clipboard.DEFAULT
+        fig, _ = self._active_figure()
+        if fig is None:
+            return
+        try:
+            from . import preferences as prefs
+            clipboard.copy(fig, key, prefs.dpi(self.settings))
+        except Exception as e:
+            QMessageBox.warning(self, "Copy graph", f"The graph could not be copied as {key.upper()}.\n\n{e}\n\n"
+                                "Export graph saves it as a file instead.")
+            return
+        self.settings.setValue("copy_format", key)
+        text, where = clipboard.FORMATS[key]
+        if key == "png":
+            text = f"{text} ({prefs.dpi(self.settings)} dpi)"
+        self.statusBar().showMessage(f"Graph copied as {text}: paste it into {where}.", 6000)
+
+    # --------------------------------------------------------------- export
+    def export_graph(self):
+        fig, name = self._active_figure()
+        if fig is None:
+            return
+        base = Path(self.file_path).stem if self.file_path else "graph"
+        from . import preferences as prefs
+        dpi = prefs.dpi(self.settings)
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Export", str(Path.home() / f"{base}_{name}.pdf"),
+            f"PDF (*.pdf);;SVG (*.svg);;PNG, {dpi} dpi (*.png);;TIFF, {dpi} dpi (*.tif)")
+        if not path:
+            return
+        try:
+            fig.savefig(path, dpi=dpi, facecolor="white")
+            self.statusBar().showMessage(f"Exported {path}", 6000)
+        except Exception as e:
+            QMessageBox.critical(self, "Export failed", str(e))
+
+    def export_stats(self):
+        """Export the statistics or the curve-fit results, whichever tab is shown."""
+        r = self.last_result
+        fit = self.results.view() == "Curve fit"
+        if r is None or (fit and r.fit_report is None) or (not fit and r.stats is None):
+            QMessageBox.information(self, "Export results", "No results for the current graph.")
+            return
+        name = "fit_results.xlsx" if fit else "statistics.xlsx"
+        path, _ = QFileDialog.getSaveFileName(self, "Export results", str(Path.home() / name),
+                                              "Excel workbook (*.xlsx);;CSV (*.csv)")
+        if not path:
+            return
+        try:
+            if fit:
+                table = r.fit_report.table(fitting.parse_level(self.fit_panel.level.currentText()))
+                table.to_csv(path, index=False) if path.lower().endswith(".csv") else table.to_excel(path, index=False)
+            else:
+                st.export_statistics(r.stats, path)
+            self.statusBar().showMessage(f"Exported {path}", 6000)
+        except Exception as e:
+            QMessageBox.critical(self, "Export failed", str(e))
+
+    def copy_results(self):
+        self.results.copy()
+
+    # --------------------------------------------------------------- misc
+    def set_appearance(self, name):
+        self.appearance = name
+        self.settings.setValue("appearance", name)
+        self.restyle()
+
+    def restyle(self):
+        """Apply the theme and re-tint what depends on it (icons, sheet shadow)."""
+        apply_theme(QApplication.instance(), self.appearance)
+        for a, n in ((self.act_open, "open"), (self.act_example, "example"), (self.act_save, "save"),
+                     (self.act_export, "export"), (self.act_copy, "copy"), (self.act_undo, "undo"),
+                     (self.act_redo, "redo"), (self.act_theme, "appearance")):
+            a.setIcon(theme.icon(n))
+        theme.sheet_shadow(self.canvas)
+        theme.sheet_shadow(self.figure_page.canvas)
+        QTimer.singleShot(0, self._fit_panels)     # once the new style has set fonts and padding
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, self._fit_panels)
+
+    def _fit_panels(self):
+        """Side panels at least as wide as their widest row (after the theme set fonts and padding),
+        so nothing is cut off, however narrow the window."""
+        bar = 12
+        from PySide6.QtWidgets import QLayout
+        for lay in self.findChildren(QLayout):     # forms cache their size from before compact_combos
+            lay.invalidate()
+        from .panels import Section
+        sections = [s for i in range(self.format_tabs.count())
+                    for s in self.format_tabs.widget(i).findChildren(Section)]
+        need = max([s.minimumSizeHint().width() for s in sections] + [260]) + 16    # + page margins
+        self.format_tabs.setMinimumWidth(need + bar)
+        self.navigator.setMinimumWidth(200)
+
+    def show_guide(self, tab=None):
+        from .help_dialogs import GuideDialog
+        GuideDialog(self, tab if isinstance(tab, str) else None).exec()
+
+    def show_methods(self):
+        from .. import methods
+        from .help_dialogs import MethodsDialog
+        text = methods.methods(self.spec(), self.last_result) if self.df is not None else methods.citation()
+        MethodsDialog(text, methods.versions(), self).exec()
+
+    # ------------------------------------------------------------ updates
+    def _build_update_banner(self):
+        bar = QFrame(objectName="editBanner")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(12, 5, 8, 5)
+        self.update_label = QLabel(openExternalLinks=True, textFormat=Qt.RichText)
+        lay.addWidget(self.update_label, 1)
+        later = QPushButton("Not now")
+        later.setToolTip("Hide this until ExPlot starts again")
+        later.clicked.connect(bar.hide)
+        skip = QPushButton("Skip this version")
+        skip.setToolTip("Don't tell me about this version again (Help › Check for updates still shows it)")
+        skip.clicked.connect(self._skip_update)
+        lay.addWidget(later)
+        lay.addWidget(skip)
+        bar.hide()
+        return bar
+
+    def _skip_update(self):
+        self.settings.setValue("prefs/skipped_version", getattr(self, "_offered_version", ""))
+        self.update_banner.hide()
+
+    def check_for_updates(self, manual=False):
+        """Ask GitHub in the background whether a newer version is out; the start-up check is silent
+        when it fails and respects the preference and a skipped version."""
+        import threading
+        from .. import __version__, updates
+        from . import preferences as prefs
+        if not manual and not prefs.get(self.settings, "check_updates"):
+            return
+        result = {}
+
+        def work():
+            try:
+                result["found"] = updates.check(__version__)
+            except Exception as e:      # offline, GitHub not reachable, rate limit
+                result["error"] = e
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+
+        def poll():
+            if thread.is_alive():
+                QTimer.singleShot(200, poll)
+                return
+            if "error" in result:
+                if manual:
+                    QMessageBox.warning(self, "Check for updates", "Could not check for updates. Check your "
+                                        f"internet connection.\n\n{result['error']}")
+                return
+            found = result.get("found")
+            if not found:
+                if manual:
+                    QMessageBox.information(self, "Check for updates", f"ExPlot {updates.pretty(__version__)} is up to date.")
+                return
+            version, url = found
+            if not manual and version == prefs.get(self.settings, "skipped_version"):
+                return
+            self._offered_version = version
+            kind = "test version" if updates.is_test_version(version) else "version"
+            self.update_label.setText(f"A new {kind} of ExPlot is available: <b>{version}</b> (you have "
+                                      f"{updates.pretty(__version__)}). <a href='{url}'>Download it</a>")
+            self.update_banner.show()
+        QTimer.singleShot(200, poll)
+
+    def about(self):
+        from .. import __version__
+        from ..updates import pretty
+        QMessageBox.about(self, "About ExPlot",
+                          f"<b>ExPlot</b> {pretty(__version__)}<br><br>Publication-ready graphs, statistics and curve "
+                          "fitting for experimental data.<br><br>"
+                          "<a href='https://github.com/beyerh/ExPlot'>github.com/beyerh/ExPlot</a>")
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            path = url.toLocalFile()
+            if path.lower().endswith(DATA_SUFFIXES):
+                self.load_file(path)
+                break
+
+    def closeEvent(self, event):
+        self.leave_draft()
+        if not self.maybe_save():
+            event.ignore()
+            return
+        self._discard_autosave()
+        self.settings.setValue("geometry", self.saveGeometry())
+        super().closeEvent(event)
+
+
+class _FileOpen(QObject):
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.FileOpen and event.file():
+            QTimer.singleShot(0, lambda f=event.file(): self.window.load_file(f))
+            return True
+        return False
+
+
+def self_test(app):
+    """``ExPlot --self-test``: open the example data, draw every sheet, save and reopen a project and
+    export a PDF, then quit (0 = all fine). Used by the release workflow on each built app."""
+    import tempfile
+    import traceback
+    from .. import __version__
+    log = os.environ.get("EXPLOT_SELFTEST_LOG")      # a windowed app has no console: the result goes here too
+
+    def say(text):
+        print(text)
+        if log:
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(text + "\n")
+    try:
+        tmp = Path(tempfile.mkdtemp())
+        MainWindow.recovery_dir = staticmethod(lambda: tmp / "recovery")
+        w = MainWindow()
+        w.check_for_updates = lambda *a, **k: None
+        w.resize(1280, 800)
+        w.show()
+        if not SAMPLE.exists():
+            raise FileNotFoundError(SAMPLE)
+        w.load_file(str(SAMPLE))
+        for sheet in list(w.book):
+            w.open_sheet(sheet)
+            app.processEvents()
+            w.render()
+            app.processEvents()
+        w.keep_draft()
+        w.project_path = str(tmp / "test.explot")
+        assert w.save_project(), "save failed"
+        w._dirty = False
+        assert w.load_file(str(tmp / "test.explot")), "reopen failed"
+        fig, _name = w._active_figure()
+        assert fig is not None, "no graph to export"
+        for ext in ("pdf", "svg", "png", "tif"):
+            fig.savefig(tmp / f"test.{ext}", dpi=150)
+        w._dirty = False
+        w.close()
+        say(f"ExPlot {__version__} self-test ok: {len(w.book)} sheets drawn, project saved and reopened, "
+            "PDF/SVG/PNG/TIFF exported")
+        return 0
+    except Exception:
+        say(traceback.format_exc() + "ExPlot self-test FAILED")
+        return 1
+
+
+def app_settings():
+    """The app's preferences (window, recent files, …), apart from ExPlot 0.8. The first start takes
+    over the preferences of the 1.0 prototype ("ExPlotNext")."""
+    s = QSettings("ExPlot", "ExPlot1")
+    if not s.allKeys() and not s.value("migrated"):
+        old = QSettings("ExPlot", "ExPlotNext")
+        for k in old.allKeys():
+            s.setValue(k, old.value(k))
+        s.setValue("migrated", True)
+    return s
+
+
+def _alive(pid):
+    """True if process ``pid`` still runs (its autosave is not orphaned)."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)     # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(handle)
+        return code.value == 259                                             # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _rename_column(state, old, new):
+    """A graph's settings follow a renamed data column."""
+    c = state.get("columns") if isinstance(state, dict) else None
+    if not isinstance(c, dict):
+        return
+    for k in ("x", "group", "replicate", "error"):
+        if c.get(k) == old:
+            c[k] = new
+    if isinstance(c.get("y"), list):
+        c["y"] = [new if y == old else y for y in c["y"]]
+    if isinstance(c.get("errors"), dict):
+        c["errors"] = {(new if k == old else k): (new if v == old else v) for k, v in c["errors"].items()}
+
+
+class _Plain(str):
+    def toPlainText(self):
+        return str(self)
+
+
+def main(argv=None):
+    import sys
+    from . import preferences as prefs
+    prefs.apply_ui_scale(app_settings())
+    app = QApplication(argv if argv is not None else sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName("ExPlot")
+    app.setDesktopFileName("explot")
+    if sys.platform == "darwin":
+        app.setFont(QFont(".AppleSystemUIFont", 13))
+    from .wheel import install
+    app._wheel_guard = install(app)
+    if "--self-test" in app.arguments():
+        return self_test(app)
+    w = MainWindow()
+    w.restyle()
+    app._file_open = _FileOpen(w)          # macOS: files opened from the Finder or dropped on the Dock icon
+    app.installEventFilter(app._file_open)
+    try:   # Follow system: switch with the system's light / dark setting
+        app.styleHints().colorSchemeChanged.connect(
+            lambda *_: w.restyle() if w.appearance == "Follow system" else None)
+    except AttributeError:
+        pass
+    if prefs.get(w.settings, "start_maximized"):
+        w.showMaximized()
+    else:
+        w.show()
+    for arg in app.arguments()[1:]:
+        if os.path.isfile(arg):
+            w.load_file(arg)
+            break
+    QTimer.singleShot(300, w.offer_recovery)
+    QTimer.singleShot(2000, w.check_for_updates)
+    return app.exec()

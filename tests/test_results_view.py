@@ -1,0 +1,94 @@
+"""The Results panel (explot/ui/results_view.py), run off-screen."""
+
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from matplotlib.figure import Figure  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from explot import curvefit, models  # noqa: E402
+from explot.plotting import PlotSpec, render  # noqa: E402
+from explot.ui import results_view as rv  # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+rng = np.random.default_rng(3)
+
+
+def _three():
+    return pd.DataFrame({"g": np.repeat(["A", "B", "C"], 10),
+                         "v": np.r_[rng.normal(10, 1, 10), rng.normal(13, 1, 10), rng.normal(10.3, 1, 10)]})
+
+
+def test_number_formatting():
+    assert rv.pval(0.00001) == "< 0.0001" and rv.pval(0.01234) == "0.0123" and rv.pval(0.4) == "0.400"
+    assert rv.num(float("nan")) == "" and rv.num(1234.5678) == "1235" and rv.num(0.0001234) == "1.234e-4"
+    assert rv.df_text(2, 17.69) == "2, 17.7" and rv.df_text(float("nan")) == ""
+
+
+def test_summary_tables_and_copy():
+    df = _three()
+    res = render(df, PlotSpec(kind="Bar", x="g", y=["v"], stats=True), Figure())
+    v = rv.ResultsView()
+    v.set_results(stats=res.stats, stats_text=res.stats.report())
+    assert v.view() == "Summary"
+    assert "groups" in v.head_kicker.text() and v.sum_table.rowCount() == len(res.stats.comparisons)
+    assert v.buttons.button(rv.VIEWS.index("Curve fit")).isEnabled() is False
+    v.show_view("Comparisons")
+    text = v.copy_text()
+    lines = text.splitlines()
+    assert lines[0].startswith("Comparison") and len(lines) == 1 + len(res.stats.comparisons)
+    assert "\t" in lines[1]
+    v.show_view("Descriptives")
+    assert v.desc_table.rowCount() == 3
+    # the chosen view stays when the graph changes, as long as it has something to show
+    v.set_results(stats=res.stats, stats_text="x")
+    assert v.view() == "Descriptives"
+
+
+def test_row_selects_comparison():
+    df = _three()
+    res = render(df, PlotSpec(kind="Bar", x="g", y=["v"], stats=True), Figure())
+    v = rv.ResultsView()
+    got = []
+    v.comparison_selected.connect(got.append)
+    v.set_results(stats=res.stats, stats_text="")
+    v.sum_table.sortItems(1)                # sorting must not lose which comparison a row is
+    row = next(i for i in range(v.sum_table.rowCount()) if v.sum_table.item(i, 0).data(256) == 2)
+    v.sum_table.selectRow(row)
+    assert got[-1] == 2
+
+
+def test_text_only_and_fit():
+    v = rv.ResultsView()
+    v.set_results(stats_text="SURVIVAL ANALYSIS\n  ...")
+    assert v.view() == "Summary" and v.sum_text.toPlainText().startswith("SURVIVAL")
+    assert not v.buttons.button(rv.VIEWS.index("Comparisons")).isEnabled()
+    x = np.repeat([0.1, 0.3, 1, 3, 10, 30, 100.0], 3)
+    y = 0.05 + 0.95 / (1 + (x / 2.0) ** 1.5) + rng.normal(0, 0.02, len(x))
+    model = models.builtin_models()["Four-Parameter Logistic"]
+    rep = curvefit.fit_datasets([("a", x, y)], "Four-Parameter Logistic", model, curvefit.FitOptions())
+    v.set_results(fit=rep, fit_text=rep.text())
+    assert v.view() == "Summary" or v.view() == "Curve fit"
+    v.show_view("Curve fit")
+    assert v.param_table.rowCount() == 4 and v.good_table.rowCount() == 1
+    assert "Parameter" in v.copy_text()
+
+
+if __name__ == "__main__":
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    failed = 0
+    for t in tests:
+        try:
+            t()
+        except Exception as e:
+            failed += 1
+            import traceback
+            traceback.print_exc()
+            print("FAIL", t.__name__, e)
+    print(f"\n{len(tests) - failed}/{len(tests)} passed")
+    sys.exit(1 if failed else 0)

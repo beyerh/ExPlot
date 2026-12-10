@@ -1,71 +1,66 @@
 name: Release
 
+# ExPlot 1.x: push a tag to build macOS, Windows and Linux apps and publish them.
+#   git tag v1.0.0-beta.1 && git push origin v1.0.0-beta.1
+# A tag with a suffix (-beta.N, -rc.N, -alpha.N) becomes a pre-release: GitHub never shows it as the
+# "Latest release", so the repository page and ExPlot 0.8's update check stay on the latest 0.8
+# release. A tag without a suffix (v1.0.0) becomes the latest release.
+# (ExPlot 0.8 is released from the main branch with its own workflow, started by hand; that one
+# creates v0.8.x tags itself, which do not start this workflow.)
+
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version number only (e.g. 0.8.0) - creates tag v<version>"
-        required: true
-        type: string
-      create_release:
-        description: "Create a GitHub Release with the built artifacts"
-        required: true
-        type: boolean
-        default: true
+  push:
+    tags: ["v1.*", "v2.*"]
 
 permissions:
   contents: read
-
-env:
-  EXPLOT_NONINTERACTIVE: "1"
-  EXPLOT_DMG: "1"
 
 jobs:
   prep:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      pyversion: ${{ steps.v.outputs.pyversion }}
     steps:
       - id: v
         run: |
-          v="${{ inputs.version }}"
-          v="${v#v}"
-          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Invalid version '${{ inputs.version }}' - enter just the version number, e.g. 0.8.0"
+          v="${GITHUB_REF_NAME#v}"
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not like v1.0.0 or v1.0.0-beta.1"
             exit 1
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$v" == *-* ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
+          # Python spelling for explot/__init__.py: 1.0.0-beta.1 -> 1.0.0b1
+          py=$(echo "$v" | sed -E 's/-alpha\./a/; s/-beta\./b/; s/-rc\./rc/')
+          echo "pyversion=$py" >> "$GITHUB_OUTPUT"
 
-  # Validation tests (statistics against R, fitting, CSV reading) on every
-  # platform and with the pinned Intel-compatibility versions; no build or
-  # release happens if any of them fails.
+  # The tests on every platform; nothing is built or released if one fails.
   test:
     needs: prep
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest,  requirements: requirements.txt }
-          - { os: windows-latest, requirements: requirements.txt }
-          - { os: macos-latest,   requirements: requirements.txt }
-          - { os: macos-latest,   requirements: requirements_intel_compatibility.txt }
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
+      - name: System libraries for Qt
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install --only-binary=:all: -r ${{ matrix.requirements }}
-
+          pip install -r requirements.txt
       - name: Run tests
         shell: bash
-        env:
-          PYTHONIOENCODING: utf-8
         run: |
           status=0
           for t in tests/test_*.py; do
@@ -81,80 +76,77 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [apple, intel, intel_compat]
-    env:
-      EXPLOT_TARGET: ${{ matrix.target }}
-      EXPLOT_MODE: all
-      EXPLOT_VERSION: ${{ needs.prep.outputs.version }}
+        arch: [arm64, x86_64]          # Apple silicon, and Intel (built under Rosetta)
     steps:
       - uses: actions/checkout@v4
-
       - name: Set app version
-        run: sed -i '' 's/^VERSION = ".*"$/VERSION = "${{ needs.prep.outputs.version }}"/' explot.py
-
-      - name: Install python.org universal2 Python 3.12.10
+        run: sed -i '' 's/^__version__ = ".*"$/__version__ = "${{ needs.prep.outputs.pyversion }}"/' explot/__init__.py
+      - name: Install python.org universal2 Python 3.12
         run: |
           curl -fSL -o /tmp/python.pkg "https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg"
           sudo installer -pkg /tmp/python.pkg -target /
-          PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3
-          "$PY" --version
-          lipo -archs "$PY"
-
-      - name: Ensure Rosetta 2 for Intel targets
-        if: matrix.target != 'apple'
-        run: |
-          arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
-          arch -x86_64 /usr/bin/true
-
-      - name: Build and package
-        run: ./build.sh
-
-      - name: Verify artifact
+      - name: Ensure Rosetta 2
+        if: matrix.arch == 'x86_64'
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Build
         run: |
           set -e
-          ls -lh build_*/ExPlot_v*.dmg
-          lipo -archs build_*/ExPlot.app/Contents/MacOS/ExPlot
-          codesign -dv --verbose=2 build_*/ExPlot.app 2>&1 | grep "Signature="
-          echo "App bundle is signed"
-          codesign --verify --deep --strict build_*/ExPlot.app \
-            || echo "::warning::deep-strict verification failed - expected with unsigned data files (tkdnd pkgIndex.tcl etc.), the ad-hoc app signature itself is valid"
-          mkdir -p release_assets
-          cp build_*/ExPlot_v*.dmg release_assets/
-
+          PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3
+          RUN="arch -${{ matrix.arch }}"
+          $RUN "$PY" -m venv .buildenv
+          $RUN .buildenv/bin/python -m pip install --upgrade pip
+          $RUN .buildenv/bin/python -m pip install -r requirements.txt pyinstaller certifi
+          $RUN .buildenv/bin/python -m PyInstaller --noconfirm --clean packaging/ExPlot.spec
+          lipo -archs dist/ExPlot.app/Contents/MacOS/ExPlot
+      - name: Self-test of the built app
+        run: QT_QPA_PLATFORM=offscreen arch -${{ matrix.arch }} dist/ExPlot.app/Contents/MacOS/ExPlot --self-test
+      - name: Disk image
+        run: |
+          set -e
+          name="ExPlot_v${{ needs.prep.outputs.version }}_macOS_${{ matrix.arch == 'arm64' && 'AppleSilicon' || 'Intel' }}.dmg"
+          mkdir dmg && cp -R dist/ExPlot.app dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname "ExPlot ${{ needs.prep.outputs.version }}" -srcfolder dmg -ov -format UDZO "$name"
+          ls -lh "$name"
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.target }}
-          path: release_assets/*.dmg
+          name: macos-${{ matrix.arch }}
+          path: ExPlot_v*.dmg
 
   windows:
     needs: [prep, test]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: Set app version
         shell: bash
-        run: sed -i 's/^VERSION = ".*"$/VERSION = "${{ needs.prep.outputs.version }}"/' explot.py
-
+        run: sed -i 's/^__version__ = ".*"$/__version__ = "${{ needs.prep.outputs.pyversion }}"/' explot/__init__.py
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
-
-      - name: Build with PyInstaller
-        run: pyinstaller --noconfirm --clean ExPlot.spec
-
+          pip install -r requirements.txt pyinstaller certifi pillow
+      - name: Icon
+        run: |
+          mkdir build
+          python -c "from PIL import Image; im = Image.open('explot.icns'); im.load(); im.save('build/explot.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+      - name: Build
+        run: pyinstaller --noconfirm --clean packaging/ExPlot.spec
+      - name: Self-test of the built app
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:EXPLOT_SELFTEST_LOG = "$PWD\selftest.log"
+          $p = Start-Process -FilePath "dist\ExPlot\ExPlot.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if (Test-Path selftest.log) { Get-Content selftest.log }
+          if ($p.ExitCode -ne 0) { throw "self-test failed ($($p.ExitCode))" }
       - name: Package
         shell: pwsh
         run: |
-          Compress-Archive -Path dist\ExPlot.exe -DestinationPath "ExPlot_v${{ needs.prep.outputs.version }}_Windows.zip" -Force
-          Get-Item "ExPlot_v${{ needs.prep.outputs.version }}_Windows.zip" | Select-Object Name, Length
-
+          $name = "ExPlot_v${{ needs.prep.outputs.version }}_Windows.zip"
+          Compress-Archive -Path dist\ExPlot -DestinationPath $name -Force
+          Get-Item $name | Select-Object Name, Length
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -162,40 +154,30 @@ jobs:
 
   linux:
     needs: [prep, test]
-    # Oldest supported Ubuntu runner: an AppImage runs on systems with the same or a
-    # newer glibc (2.35 here), i.e. most distributions released since 2022.
+    # Oldest supported Ubuntu runner: the AppImage runs on systems with the same or a newer glibc.
     runs-on: ubuntu-22.04
     env:
       APPIMAGE_EXTRACT_AND_RUN: "1"  # runners have no FUSE
       ARCH: x86_64
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: Set app version
-        run: sed -i 's/^VERSION = ".*"$/VERSION = "${{ needs.prep.outputs.version }}"/' explot.py
-
-      - name: Install system libraries
+        run: sed -i 's/^__version__ = ".*"$/__version__ = "${{ needs.prep.outputs.pyversion }}"/' explot/__init__.py
+      - name: System libraries (bundled into the app where Qt needs them)
         run: |
           sudo apt-get update
-          # Ubuntu's Tk is built with Xft (smooth, anti-aliased fonts); xvfb for the checks
-          sudo apt-get install -y libtcl8.6 libtk8.6 libxft2 fontconfig fonts-dejavu-core xvfb xauth
-
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+            libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 fonts-dejavu-core xvfb xauth
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
-
-      - name: Check fonts of the build Python
-        run: xvfb-run -a python launch.py --check-fonts
-
-      - name: Build with PyInstaller
-        run: pyinstaller --noconfirm --clean ExPlot_linux.spec
-
+          pip install -r requirements.txt pyinstaller certifi pillow
+      - name: Build
+        run: pyinstaller --noconfirm --clean packaging/ExPlot.spec
       - name: Assemble AppDir
         run: |
           set -e
@@ -207,7 +189,6 @@ jobs:
           python -c "from PIL import Image; im = Image.open('explot.icns'); im.load(); im.resize((256, 256), Image.LANCZOS).save('AppDir/explot.png')"
           cp AppDir/explot.png AppDir/.DirIcon
           cp AppDir/explot.png AppDir/usr/share/icons/hicolor/256x256/apps/explot.png
-
       - name: Build AppImage
         run: |
           set -e
@@ -215,52 +196,44 @@ jobs:
           chmod +x appimagetool
           ./appimagetool AppDir "ExPlot_v${{ needs.prep.outputs.version }}_Linux_x86_64.AppImage"
           ls -lh ExPlot_v*.AppImage
-
-      - name: Check AppImage (fonts and start-up)
+      - name: Self-test of the AppImage (on a virtual screen)
         run: |
           set -e
           APP="./ExPlot_v${{ needs.prep.outputs.version }}_Linux_x86_64.AppImage"
           chmod +x "$APP"
-          # Fails if the bundled Tk would draw bitmap fonts instead of smooth fonts
-          xvfb-run -a "$APP" --check-fonts
-          # The app must still be running after 25 s (exit code 124 = stopped by timeout)
-          set +e
-          timeout --kill-after=5 25 xvfb-run -a "$APP" > startup.log 2>&1
-          rc=$?
-          set -e
-          cat startup.log
-          if [ "$rc" -ne 124 ]; then
-            echo "::error::ExPlot exited during start-up (exit code $rc)"
-            exit 1
-          fi
-
+          xvfb-run -a "$APP" --self-test
       - uses: actions/upload-artifact@v4
         with:
           name: linux
           path: ExPlot_v*_Linux_x86_64.AppImage
 
   release:
-    if: inputs.create_release
     needs: [prep, macos, windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
-
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -lh artifacts/
-          gh release create "v${{ needs.prep.outputs.version }}" \
+          if [ "${{ needs.prep.outputs.prerelease }}" = "true" ]; then
+            flags="--prerelease --latest=false"
+            notes="Test version of ExPlot ${{ needs.prep.outputs.version }}, a complete rewrite of ExPlot 0.8 that keeps its settings apart from 0.8. Please report problems in the issues. The current stable version is the latest 0.8 release."
+          else
+            flags="--latest"
+            notes=""
+          fi
+          gh release create "$GITHUB_REF_NAME" \
             --repo "${{ github.repository }}" \
-            --target "${{ github.sha }}" \
+            --verify-tag \
             --title "ExPlot v${{ needs.prep.outputs.version }}" \
-            --generate-notes \
+            --notes "$notes" --generate-notes \
+            $flags \
             artifacts/*.dmg artifacts/*.zip artifacts/*.AppImage

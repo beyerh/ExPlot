@@ -1,0 +1,676 @@
+{
+ "Linear Regression": {
+  "parameters": [
+   [
+    "A0",
+    1.0
+   ],
+   [
+    "A1",
+    1.0
+   ]
+  ],
+  "formula": "# a simple linear model\ny = A0 + A1 * x",
+  "description": "A basic linear relationship between variables. Use for data showing a constant rate of change or a straight-line trend. Common in many fields when two variables have a simple proportional relationship."
+ },
+ "Quadratic": {
+  "parameters": [
+   [
+    "A0",
+    1.0
+   ],
+   [
+    "A1",
+    1.0
+   ],
+   [
+    "A2",
+    0.1
+   ]
+  ],
+  "formula": "# quadratic polynomial model\ny = A0 + A1 * x + A2 * x**2",
+  "description": "Models data with one curve or inflection point. Useful for processes with acceleration/deceleration or parabolic relationships. Applications include projectile motion, cost functions, and simple optimization problems."
+ },
+ "Cubic": {
+  "parameters": [
+   [
+    "A0",
+    1.0
+   ],
+   [
+    "A1",
+    1.0
+   ],
+   [
+    "A2",
+    0.1
+   ],
+   [
+    "A3",
+    0.01
+   ]
+  ],
+  "formula": "# cubic polynomial model\ny = A0 + A1 * x + A2 * x**2 + A3 * x**3",
+  "description": "Models data with two possible inflection points. Useful for more complex curved relationships that change direction multiple times. Common in economics, physics, and engineering when modeling complex systems."
+ },
+ "Power Law": {
+  "parameters": [
+   [
+    "A",
+    1.0
+   ],
+   [
+    "b",
+    1.0
+   ]
+  ],
+  "formula": "# power law relationship (allometric)\ny = A * x**b",
+  "description": "Models scaling relationships where one variable changes as a power of another. Essential for allometric scaling in biology (e.g., body mass vs. metabolic rate). Also used in physics, economics, and network science."
+ },
+ "Exponential": {
+  "parameters": [
+   [
+    "A",
+    1.0
+   ],
+   [
+    "k",
+    0.1
+   ]
+  ],
+  "formula": "# simple exponential growth/decay\ny = A * exp(k * x)",
+  "description": "Models exponential growth (k > 0) or decay (k < 0) processes. Used for population growth, radioactive decay, compound interest, and many biological processes with constant growth/decay rates."
+ },
+ "Michaelis-Menten": {
+  "parameters": [
+   [
+    "Vmax",
+    100.0
+   ],
+   [
+    "Km",
+    10.0
+   ]
+  ],
+  "formula": "# enzyme kinetics model\ny = Vmax * x / (Km + x)",
+  "description": "The standard model for enzyme kinetics where reaction velocity approaches a maximum (Vmax) as substrate concentration increases. Km is the substrate concentration at half-maximum velocity. Fundamental in biochemistry and pharmaceutical research."
+ },
+ "Substrate Inhibition": {
+  "parameters": [
+   [
+    "Vmax",
+    100.0
+   ],
+   [
+    "Km",
+    10.0
+   ],
+   [
+    "Ki",
+    200.0
+   ]
+  ],
+  "formula": "# enzyme kinetics with substrate inhibition\ny = Vmax * x / (Km + x + (x**2/Ki))",
+  "description": "Extension of Michaelis-Menten that accounts for substrate inhibition at high concentrations. The reaction rate decreases after reaching a peak. Common in various enzyme systems where high substrate concentrations inhibit enzyme activity."
+ },
+ "Sigmoidal Growth": {
+  "parameters": [
+   [
+    "A",
+    1.0
+   ],
+   [
+    "k",
+    0.1
+   ],
+   [
+    "x0",
+    5.0
+   ]
+  ],
+  "formula": "# logistic/sigmoidal growth curve\ny = A / (1 + exp(-k * (x - x0)))",
+  "description": "S-shaped curve for processes with initial slow growth, rapid middle phase, and plateau. Models population growth with carrying capacity, cell growth, disease spread, and learning curves. x0 is the inflection point."
+ },
+ "Gompertz Growth": {
+  "parameters": [
+   [
+    "A",
+    1.0
+   ],
+   [
+    "b",
+    1.0
+   ],
+   [
+    "k",
+    0.1
+   ]
+  ],
+  "formula": "# Gompertz growth model (tumor growth)\ny = A * exp(-b * exp(-k * x))",
+  "description": "Asymmetric S-shaped growth curve: A is the upper plateau, b sets the starting level (y(0) = A·exp(-b)) and k the growth rate. Unlike the symmetric logistic curve, its inflection point lies at A/e (about 37% of the plateau), so growth slows down earlier and approaches the plateau more gradually. Standard for tumor growth and bacterial growth curves."
+ },
+ "Four-Parameter Logistic": {
+  "parameters": [
+   [
+    "A",
+    0.0
+   ],
+   [
+    "B",
+    1.0
+   ],
+   [
+    "C",
+    0.5
+   ],
+   [
+    "D",
+    1.0
+   ]
+  ],
+  "formula": "# 4PL model for dose-response, ELISA\ny = D + (A - D) / (1 + (x / C)**B)",
+  "description": "Standard model for symmetric sigmoidal dose-response curves (x = concentration, not log). With a positive slope B, A is the response at zero dose and D the response at infinite dose (for an inhibition curve A is the top and D the bottom). C is the inflection point (EC50/IC50) and B the slope factor. Widely used for ELISA standard curves, pharmacology and immunology."
+ },
+ "Five-Parameter Logistic": {
+  "parameters": [
+   [
+    "A",
+    0.0
+   ],
+   [
+    "B",
+    1.0
+   ],
+   [
+    "C",
+    0.5
+   ],
+   [
+    "D",
+    1.0
+   ],
+   [
+    "E",
+    1.0
+   ]
+  ],
+  "formula": "# 5PL model for asymmetric dose-response curves\ny = D + (A - D) / (1 + (x / C)**B)**E",
+  "description": "Extension of 4PL allowing for asymmetric sigmoidal curves. The additional parameter E controls asymmetry. More accurate for many biological responses where the lower and upper plateaus are approached at different rates."
+ },
+ "Biphasic Dose Response": {
+  "parameters": [
+   [
+    "bottom",
+    0.0
+   ],
+   [
+    "top",
+    1.0
+   ],
+   [
+    "frac",
+    0.5
+   ],
+   [
+    "logEC50_1",
+    0.0
+   ],
+   [
+    "logEC50_2",
+    2.0
+   ],
+   [
+    "nH1",
+    1.0
+   ],
+   [
+    "nH2",
+    1.0
+   ]
+  ],
+  "formula": "# biphasic dose response (two sites, GraphPad Prism form)\ny = bottom + (top - bottom) * frac / (1 + 10**((logEC50_1 - log10(x)) * nH1)) + (top - bottom) * (1 - frac) / (1 + 10**((logEC50_2 - log10(x)) * nH2))",
+  "description": "Dose-response through two receptor populations or binding sites with different potencies (x = concentration). bottom and top are the plateaus, frac is the fraction of the total response produced by the more potent site (0 to 1), logEC50_1 and logEC50_2 are the log10 EC50 values of the two phases and nH1, nH2 their Hill slopes. Use it when a single sigmoid clearly misses a shoulder; it needs many concentrations spanning both phases."
+ },
+ "Binding Isotherm": {
+  "parameters": [
+   [
+    "A0",
+    1.0
+   ],
+   [
+    "A1",
+    1.0
+   ],
+   [
+    "KD",
+    1.0
+   ]
+  ],
+  "formula": "# a binding isotherm\ny = A0 + A1 * x / (x + KD)",
+  "description": "Models single-site binding between a ligand and receptor. A0 is baseline, A1 is maximum binding, and KD is the dissociation constant (concentration at half-maximum binding). Fundamental in pharmacology and biochemistry."
+ },
+ "Hill Binding": {
+  "parameters": [
+   [
+    "A0",
+    1.0
+   ],
+   [
+    "A1",
+    1.0
+   ],
+   [
+    "KD",
+    1.0
+   ],
+   [
+    "n",
+    1.0
+   ]
+  ],
+  "formula": "# a binding isotherm with Hill-type cooperativity\ny = A0 + A1 * x ** n / (x ** n + KD ** n)",
+  "description": "Extension of binding isotherm that accounts for cooperative binding. The Hill coefficient (n) represents cooperativity: n > 1 indicates positive cooperativity, n < 1 negative cooperativity. Essential for modeling hemoglobin-oxygen binding and other cooperative systems."
+ },
+ "Competitive Inhibition": {
+  "parameters": [
+   [
+    "Vmax",
+    100.0
+   ],
+   [
+    "Km",
+    10.0
+   ],
+   [
+    "Ki",
+    50.0
+   ],
+   [
+    "I",
+    1.0
+   ]
+  ],
+  "formula": "# competitive enzyme inhibition model\ny = Vmax * x / (Km * (1 + I/Ki) + x)",
+  "description": "Substrate-velocity curve (x = substrate concentration) in the presence of a competitive inhibitor at concentration I. The apparent Km rises to Km(1 + I/Ki) while Vmax is unchanged. Enter the inhibitor concentration as I and FIX it. From one curve only the apparent Km is defined, so also fix Km at the value from a no-inhibitor fit to estimate Ki (or fit curves at several inhibitor concentrations)."
+ },
+ "Non-competitive Inhibition": {
+  "parameters": [
+   [
+    "Vmax",
+    100.0
+   ],
+   [
+    "Km",
+    10.0
+   ],
+   [
+    "Ki",
+    50.0
+   ],
+   [
+    "I",
+    1.0
+   ]
+  ],
+  "formula": "# non-competitive enzyme inhibition model\ny = Vmax * x / ((Km + x) * (1 + I/Ki))",
+  "description": "Substrate-velocity curve (x = substrate concentration) with a non-competitive inhibitor at concentration I: the apparent Vmax falls to Vmax/(1 + I/Ki) while Km is unchanged. Enter the inhibitor concentration as I and FIX it. From one curve only the apparent Vmax is defined, so also fix Vmax at the value from a no-inhibitor fit to estimate Ki."
+ },
+ "Hormesis (Brain-Cousens)": {
+  "parameters": [
+   [
+    "slope",
+    1.0
+   ],
+   [
+    "bottom",
+    0.0
+   ],
+   [
+    "top",
+    1.0
+   ],
+   [
+    "ED",
+    10.0
+   ],
+   [
+    "f",
+    0.1
+   ]
+  ],
+  "formula": "# Brain-Cousens hormesis model (log-logistic with low-dose stimulation)\ny = bottom + (top - bottom + f * x) / (1 + exp(slope * (log(x) - log(ED))))",
+  "description": "Dose-response with stimulation at low doses followed by inhibition at higher doses (hormesis), as used in toxicology and herbicide/ecotoxicology studies (Brain & Cousens 1989; drc model BC.5). top is the response of the untreated control (x = 0), bottom the response at very high doses, slope the steepness of the decline, ED a location parameter (not the ED50 when f > 0) and f the size of the low-dose stimulation; f = 0 gives an ordinary log-logistic curve, f > 0 indicates hormesis."
+ },
+ "EC50 with Variable Slope": {
+  "parameters": [
+   [
+    "bottom",
+    0.0
+   ],
+   [
+    "top",
+    1.0
+   ],
+   [
+    "EC50",
+    10.0
+   ],
+   [
+    "hillSlope",
+    1.0
+   ]
+  ],
+  "formula": "# Variable slope EC50 model\ny = bottom + (top - bottom) / (1 + 10**((log10(EC50) - log10(x)) * hillSlope))",
+  "description": "Standard dose-response model used to determine EC50/IC50 with variable slope. HillSlope controls steepness (efficacy) while EC50 represents potency. Preferred model for receptor-ligand interactions in pharmacology and drug discovery where slope is not assumed to be 1."
+ },
+ "Drug Interaction (Greco)": {
+  "parameters": [
+   [
+    "E0",
+    0.0
+   ],
+   [
+    "Emax",
+    100.0
+   ],
+   [
+    "EC50_A",
+    10.0
+   ],
+   [
+    "EC50_B",
+    20.0
+   ],
+   [
+    "alpha",
+    0.0
+   ],
+   [
+    "A_conc",
+    5.0
+   ]
+  ],
+  "formula": "# Greco/Loewe response surface (Hill slopes 1); x = concentration of drug B at fixed A_conc\ny = E0 + (Emax - E0) * (A_conc / EC50_A + x / EC50_B + alpha * A_conc * x / (EC50_A * EC50_B)) / (1 + A_conc / EC50_A + x / EC50_B + alpha * A_conc * x / (EC50_A * EC50_B))",
+  "description": "Concentration-response of drug B (x) in the presence of a fixed concentration of drug A, using the Greco universal response surface with Hill slopes of 1 (Greco et al. 1995). alpha = 0 means Loewe additivity, alpha > 0 synergy and alpha < 0 antagonism. Enter and FIX A_conc, and fix EC50_A and EC50_B at the values from single-drug fits; then fit alpha (and E0/Emax). One curve alone cannot separate alpha from the EC50s."
+ },
+ "Isobologram": {
+  "parameters": [
+   [
+    "EC50_A",
+    10.0
+   ],
+   [
+    "EC50_B",
+    20.0
+   ],
+   [
+    "alpha",
+    0.0
+   ]
+  ],
+  "formula": "# Isobole of the Greco/Loewe interaction model; x = concentration of A, y = concentration of B\ny = EC50_B * (1 - x / EC50_A) / (1 + alpha * x / EC50_A)",
+  "description": "Isobole: the combinations of drug A (x) and drug B (y) that together give the same effect level (e.g. 50%). EC50_A and EC50_B are the concentrations of each drug alone that give this effect. alpha is the interaction parameter: alpha = 0 is a straight line (Loewe additivity), alpha > 0 bows toward the origin (synergy) and alpha < 0 bows outward (antagonism). Data: the measured equi-effective concentration pairs, including the single-drug values on the axes."
+ },
+ "Weibull Survival": {
+  "parameters": [
+   [
+    "scale",
+    10.0
+   ],
+   [
+    "shape",
+    2.0
+   ]
+  ],
+  "formula": "# Weibull survival function\ny = exp(-(x/scale)**shape)",
+  "description": "Models survival probability as a function of time. The shape parameter determines whether hazard increases (>1), decreases (<1), or remains constant (=1) over time. Widely used in reliability engineering, medical survival analysis, and lifetime testing due to its flexibility."
+ },
+ "Exponential Survival": {
+  "parameters": [
+   [
+    "lambda",
+    0.05
+   ]
+  ],
+  "formula": "# Exponential survival function\ny = exp(-lambda * x)",
+  "description": "Models survival with constant hazard rate (lambda) over time. Simplest survival model, assuming risk of failure/death doesn't change with time. Used as a baseline in clinical trials and for modeling events that occur randomly without aging/wear effects."
+ },
+ "Log-logistic Survival": {
+  "parameters": [
+   [
+    "alpha",
+    10.0
+   ],
+   [
+    "beta",
+    2.0
+   ]
+  ],
+  "formula": "# Log-logistic survival function\ny = 1 / (1 + (x/alpha)**beta)",
+  "description": "Survival fraction over time (y between 0 and 1). alpha is the median survival time and beta the shape: for beta > 1 the hazard first rises and then falls (unimodal), for beta <= 1 it only decreases. Used for time-to-event data whose risk peaks and then declines. Fitting a curve to a survival plot gives a descriptive summary; use Kaplan-Meier and Cox/parametric survival regression for inference."
+ },
+ "Gompertz-Makeham": {
+  "parameters": [
+   [
+    "a",
+    0.01
+   ],
+   [
+    "b",
+    0.1
+   ],
+   [
+    "c",
+    0.001
+   ]
+  ],
+  "formula": "# Gompertz-Makeham survival model\ny = exp(-(c*x + a/b * (exp(b*x) - 1)))",
+  "description": "Extends Gompertz model by adding age-independent mortality component (c). Models human mortality combining background risk (c) with age-dependent risk (a,b). Standard in actuarial science, demography, and gerontology for human lifespan modeling."
+ },
+ "Gaussian": {
+  "parameters": [
+   [
+    "A",
+    1.0
+   ],
+   [
+    "mu",
+    5.0
+   ],
+   [
+    "sigma",
+    1.0
+   ],
+   [
+    "y0",
+    0.0
+   ]
+  ],
+  "formula": "# Gaussian/normal distribution peak\ny = y0 + A * exp(-(x - mu)**2 / (2 * sigma**2))",
+  "description": "Bell-shaped curve for modeling normally distributed data or peaks. mu is the center, sigma is the width, A is amplitude, and y0 is baseline. Used for chromatography peaks, spectral lines, and many natural distributions in biology and chemistry."
+ },
+ "Lorentzian": {
+  "parameters": [
+   [
+    "A",
+    1.0
+   ],
+   [
+    "x0",
+    5.0
+   ],
+   [
+    "gamma",
+    1.0
+   ],
+   [
+    "y0",
+    0.0
+   ]
+  ],
+  "formula": "# Lorentzian peak (spectroscopy)\ny = y0 + A * gamma**2 / ((x - x0)**2 + gamma**2)",
+  "description": "Models peaks with wider 'tails' than Gaussian. Common in spectroscopy, particularly for modeling spectral line shapes in NMR, IR, and other resonance phenomena. x0 is center, gamma controls width, and A is amplitude."
+ },
+ "Boltzmann Sigmoid": {
+  "parameters": [
+   [
+    "A1",
+    0.0
+   ],
+   [
+    "A2",
+    1.0
+   ],
+   [
+    "x0",
+    5.0
+   ],
+   [
+    "dx",
+    1.0
+   ]
+  ],
+  "formula": "# Boltzmann sigmoid for transitions\ny = A2 + (A1 - A2) / (1 + exp((x - x0) / dx))",
+  "description": "Models sharp transitions between two states. Used for voltage-dependent channel activation in electrophysiology, phase transitions, and other threshold phenomena. A1 and A2 are the asymptotes, x0 is the midpoint, and dx controls steepness."
+ },
+ "Sine Wave": {
+  "parameters": [
+   [
+    "A",
+    1.0
+   ],
+   [
+    "f",
+    0.1
+   ],
+   [
+    "phi",
+    0.0
+   ],
+   [
+    "y0",
+    0.0
+   ]
+  ],
+  "formula": "# Sine wave oscillation\ny = y0 + A * sin(2 * pi * f * x + phi)",
+  "description": "Basic model for oscillatory processes. A is amplitude, f is frequency, phi is phase shift, and y0 is vertical offset. Used for modeling circadian rhythms, seasonal cycles, sound waves, electrical oscillations, and other periodic phenomena."
+ },
+ "Damped Oscillation": {
+  "parameters": [
+   [
+    "A",
+    1.0
+   ],
+   [
+    "f",
+    0.1
+   ],
+   [
+    "phi",
+    0.0
+   ],
+   [
+    "lambda",
+    0.05
+   ],
+   [
+    "y0",
+    0.0
+   ]
+  ],
+  "formula": "# Damped oscillation\ny = y0 + A * exp(-lambda * x) * sin(2 * pi * f * x + phi)",
+  "description": "Models oscillations that decay over time. Lambda controls damping rate. Used for systems returning to equilibrium like pendulums with friction, RLC circuits, population oscillations, and mechanical resonance with damping."
+ },
+ "Single Exponential": {
+  "parameters": [
+   [
+    "A0",
+    1.0
+   ],
+   [
+    "A1",
+    1.0
+   ],
+   [
+    "k1",
+    1.0
+   ]
+  ],
+  "formula": "# a single exponential function\ny = A0 + A1 * exp(-k1 * x)",
+  "description": "Models processes with one characteristic decay/growth rate. A0 is baseline, A1 is amplitude, and k1 is rate constant. Used for simple radioactive decay, material cooling, drug clearance, and first-order chemical reactions."
+ },
+ "Base-10 Exponential Decay": {
+  "parameters": [
+   [
+    "A0",
+    0.0
+   ],
+   [
+    "A1",
+    1.0
+   ]
+  ],
+  "formula": "# base-10 exponential decay\ny = A0 + A1 * 10**(-x)",
+  "description": "Decay by a factor of 10 per unit of x towards the baseline A0; A1 is the amplitude (y = A0 + A1 at x = 0). The rate is fixed at one decade per unit x, so the model is linear in A0 and A1 and the fit is always unique. Use it when x is on a log10 scale of a quantity that the response follows in direct proportion, e.g. x = pH with y following the H+ concentration, or x = log10 dilution step. For a decay whose rate must be estimated, use Single Exponential."
+ },
+ "Double Exponential": {
+  "parameters": [
+   [
+    "A0",
+    1.0
+   ],
+   [
+    "A1",
+    -1.0
+   ],
+   [
+    "k1",
+    1.0
+   ],
+   [
+    "A2",
+    1.0
+   ],
+   [
+    "k2",
+    5.0
+   ]
+  ],
+  "formula": "# a double exponential function\ny = A0 + A1 * exp(-k1 * x) + A2 * exp(-k2 * x)",
+  "description": "Models processes with two different decay/growth rates. Used for biexponential drug clearance, complex fluorescence decay, hormone release, and systems with two distinct compartments or kinetic processes."
+ },
+ "Triple Exponential": {
+  "parameters": [
+   [
+    "A0",
+    1.0
+   ],
+   [
+    "A1",
+    -1.0
+   ],
+   [
+    "k1",
+    1.0
+   ],
+   [
+    "A2",
+    1.0
+   ],
+   [
+    "k2",
+    5.0
+   ],
+   [
+    "A3",
+    -2.0
+   ],
+   [
+    "k3",
+    1.2
+   ]
+  ],
+  "formula": "# a triple exponential function\ny = A0 + A1 * exp(-k1 * x) + A2 * exp(-k2 * x) + A3 * exp(-k3 * x)",
+  "description": "Models complex systems with three different time scales or compartments. Used for multicompartment pharmacokinetic models, complex decay processes in physics, and systems with multiple parallel or sequential processes with different rates."
+ }
+}
