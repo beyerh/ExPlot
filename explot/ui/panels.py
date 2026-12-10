@@ -53,11 +53,26 @@ def combo(items, current=None, wide=False):
     return c
 
 
+class FontCombo(QComboBox):
+    """Font list that keeps a font that is not installed here (Arial on Linux, a project made on another
+    computer): it is listed first and kept in the settings, and the graph uses a similar font."""
+
+    def setCurrentText(self, text):
+        text = str(text or "")
+        if text and self.findText(text) < 0:
+            self.insertItem(0, text)
+            self.setItemData(0, "Not installed on this computer: the graph uses a similar font. Exported "
+                                "files and other computers that have it use this font.", Qt.ToolTipRole)
+        super().setCurrentText(text)
+
+
 def font_combo(current="Arial"):
     """Usual journal fonts first, then every other installed font (type to jump)."""
     from .. import plotting
     common, rest = plotting.available_fonts()
-    c = combo(common)
+    c = FontCombo()
+    c.addItems(common)
+    c.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
     if rest:
         c.insertSeparator(c.count())
         c.addItems(rest)
