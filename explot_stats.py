@@ -691,6 +691,31 @@ def _games_howell(samples):
     return out
 
 
+def _tamhane(samples, level=0.95):
+    """Tamhane's T2 (Tamhane 1979): Welch t-test (Welch-Satterthwaite df) for every pair, Sidak-adjusted
+    for the number of pairs, k(k-1)/2; CIs at the Sidak-adjusted level. (scikit-posthocs 0.11 raises
+    the p-values to the power of the number of groups, not of comparisons: too small for 4+ groups.)"""
+    k = len(samples)
+    pairs = list(itertools.combinations(range(k), 2))
+    m = len(pairs)
+    tail = (1 - level ** (1 / m)) / 2
+    out = {}
+    for i, j in pairs:
+        a, b = np.asarray(samples[i], float), np.asarray(samples[j], float)
+        va, vb = a.var(ddof=1) / len(a), b.var(ddof=1) / len(b)
+        diff = float(a.mean() - b.mean())
+        se = math.sqrt(va + vb)
+        df = (va + vb) ** 2 / (va ** 2 / (len(a) - 1) + vb ** 2 / (len(b) - 1))
+        t = diff / se
+        p = float(2 * stats.t.sf(abs(t), df))
+        tc = stats.t.ppf(1 - tail, df)
+        out[(i, j)] = dict(p_value=float(-math.expm1(m * math.log1p(-p))) if p < 1 else 1.0,
+                           statistic_name="t", statistic=float(t), df=float(df),
+                           difference_name="Mean diff", difference=diff,
+                           ci_low=diff - tc * se, ci_high=diff + tc * se)
+    return out
+
+
 def _posthoc(posthoc_type, samples, matrix):
     """Return (label, adjustment, {(i, j): Comparison field values}) for all i < j."""
     k = len(samples)
@@ -709,8 +734,8 @@ def _posthoc(posthoc_type, samples, matrix):
     long = pd.DataFrame({'v': np.concatenate(samples),
                          'g': np.repeat(np.arange(k), [len(s) for s in samples])})
     if posthoc_type == "Tamhane's T2":
-        label, adj, P = "Tamhane's T2", "Tamhane", sp.posthoc_tamhane(long, val_col='v', group_col='g')
-    elif posthoc_type == "Scheffe's test":
+        return "Tamhane's T2", "Tamhane", _tamhane(samples)
+    if posthoc_type == "Scheffe's test":
         label, adj, P = "Scheffé's test", "Scheffé", sp.posthoc_scheffe(long, val_col='v', group_col='g')
     elif posthoc_type == "Dunn's test":
         label, adj = "Dunn's test", "Bonferroni"

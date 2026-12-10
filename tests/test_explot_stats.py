@@ -48,6 +48,22 @@ def test_student_t_matches_r():
     close(c.ci_low, -3.85111055845); close(c.ci_high, -1.48638944155)
 
 
+
+def test_tamhane_corrects_for_number_of_pairs():
+    """Tamhane's T2 = Welch t-tests, Sidak over k(k-1)/2 pairs (scikit-posthocs used k, the number of groups)."""
+    rs = np.random.default_rng(3)
+    groups = [rs.normal(10 + i, 1 + i * 0.4, 6 + i) for i in range(6)]
+    df = pd.DataFrame({"g": np.repeat([f"G{i}" for i in range(6)], [len(x) for x in groups]),
+                       "v": np.concatenate(groups)})
+    res = es.calculate_statistics(df, "g", "v", None, settings={"posthoc_type": "Tamhane's T2",
+                                                                 "anova_type": "Welch's ANOVA"})
+    assert len(res.comparisons) == 15
+    for c in res.comparisons:
+        a, b = (groups[int(str(n)[1])] for n in (c.group1, c.group2))
+        p = st.ttest_ind(a, b, equal_var=False).pvalue
+        close(c.p_value, 1 - (1 - p) ** 15)
+
+
 def test_welch_t_matches_r_including_df():
     c = run(long_df(A=A, B=B), test_type="Welch's t-test (unpaired, unequal variances)").comparisons[0]
     close(c.statistic, -4.84107781883); close(c.df, 13.8834838456); close(c.p_value, 0.000267799740857)
