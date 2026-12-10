@@ -48,8 +48,8 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       PYTHONIOENCODING: utf-8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: System libraries for Qt
@@ -60,15 +60,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Run tests
-        shell: bash
-        run: |
-          status=0
-          for t in tests/test_*.py; do
-            echo "::group::$t"
-            python "$t" || status=1
-            echo "::endgroup::"
-          done
-          exit $status
+        run: python .github/scripts/run_tests.py
 
   macos:
     needs: [prep, test]
@@ -78,7 +70,7 @@ jobs:
       matrix:
         arch: [arm64, x86_64]          # Apple silicon, and Intel (built under Rosetta)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Set app version
         run: sed -i '' 's/^__version__ = ".*"$/__version__ = "${{ needs.prep.outputs.pyversion }}"/' explot/__init__.py
       - name: Install python.org universal2 Python 3.12
@@ -116,8 +108,8 @@ jobs:
     needs: [prep, test]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Set app version
@@ -160,8 +152,8 @@ jobs:
       APPIMAGE_EXTRACT_AND_RUN: "1"  # runners have no FUSE
       ARCH: x86_64
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Set app version
@@ -213,7 +205,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
