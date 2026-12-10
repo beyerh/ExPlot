@@ -8073,6 +8073,10 @@ class ExPlotApp:
         errorbar_black = self.errorbar_black_var.get()
 
         disable_plot_stat_annotations = False
+        # Significance brackets only make sense between categories: on XY (numeric, often log) axes
+        # they were placed across the whole axis and blew up the exported image.
+        if plot_kind not in ("bar", "box", "violin"):
+            disable_plot_stat_annotations = True
 
         # Default initialization of show_mean
         show_mean = False
