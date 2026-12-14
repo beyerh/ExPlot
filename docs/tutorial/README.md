@@ -26,7 +26,7 @@ Open an Excel, CSV or text file (**Open**, or drag it onto the window), or paste
 Click a sheet: ExPlot guesses a graph from the layout of the data and shows a **preview**. The status bar
 says what it guessed and why. The **Results** below already show the test that fits this design.
 
-![Columns](img/01_data_panel.png)
+<img src="img/01_data_panel.png" width="360" alt="Columns">
 
 If the guess is not what you want, choose the columns in **Format › Data**:
 - **X / categories**: the conditions along the X axis.
@@ -38,7 +38,7 @@ If the guess is not what you want, choose the columns in **Format › Data**:
 
 **Table** shows the data. You can edit cells, paste, and leave values out of the analysis.
 
-![Kept graph](img/01_kept.png)
+<img src="img/01_kept.png" width="220" alt="Kept graph">
 
 **Keep as graph** adds the preview to the project as a graph of its own. A sheet can have many graphs.
 
@@ -46,19 +46,19 @@ If the guess is not what you want, choose the columns in **Format › Data**:
 
 | Bar | Box | Violin | Scatter dot |
 |---|---|---|---|
-| ![](img/02_bar.png) | ![](img/02_box.png) | ![](img/02_violin.png) | ![](img/02_scatter.png) |
+| <img src="img/02_bar.png" width="200" alt=""> | <img src="img/02_box.png" width="200" alt=""> | <img src="img/02_violin.png" width="200" alt=""> | <img src="img/02_scatter.png" width="200" alt=""> |
 
 Switch the type in **Format › Graph**. Bar, box, violin and scatter dot share the same statistics.
 
 | XY | Survival | Contingency |
 |---|---|---|
-| ![](img/02_xy.png) | ![](img/02_survival.png) | ![](img/02_contingency.png) |
+| <img src="img/02_xy.png" width="260" alt=""> | <img src="img/02_survival.png" width="260" alt=""> | <img src="img/02_contingency.png" width="260" alt=""> |
 | **Heatmap** | **Histogram** | **Estimation** |
-| ![](img/02_heatmap.png) | ![](img/02_histogram.png) | ![](img/02_estimation.png) |
+| <img src="img/02_heatmap.png" width="260" alt=""> | <img src="img/02_histogram.png" width="260" alt=""> | <img src="img/02_estimation.png" width="260" alt=""> |
 
 | Graph | Style | Axes |
 |---|---|---|
-| ![](img/02_graph_panel.png) | ![](img/02_style_panel.png) | ![](img/02_axes_panel.png) |
+| <img src="img/02_graph_panel.png" width="260" alt=""> | <img src="img/02_style_panel.png" width="260" alt=""> | <img src="img/02_axes_panel.png" width="260" alt=""> |
 
 - **Graph**: the type, error bars (SD, SEM, 95% CI, range), points and orientation.
 - **Style**: colours, fonts and line widths. *File › Save current style as default* uses it for every new
@@ -73,7 +73,7 @@ The plot area has a real print size in cm or inches, so text stays the same size
 
 ## 3. Statistics
 
-![Statistics panel](img/03_stats_panel.png)
+<img src="img/03_stats_panel.png" width="360" alt="Statistics panel">
 
 **Format › Statistics** sets the tests. The defaults are safe for most experiments:
 - **Two groups**: Welch's t-test, which does not assume equal SDs.
@@ -103,16 +103,16 @@ sketch of your own data, and ends with the test it will run.
 
 | Independent or paired? | Summary |
 |---|---|
-| ![](img/03_wizard_1.png) | ![](img/03_wizard_4.png) |
+| <img src="img/03_wizard_1.png" width="400" alt=""> | <img src="img/03_wizard_4.png" width="400" alt=""> |
 
 ### Several categories
 
-![Grouped graph](img/03_grouped.png)
+<img src="img/03_grouped.png" width="300" alt="Grouped graph">
 
 With groups in several categories (for example genotypes in several cell lines), a separate test runs in
 each category. The wizard asks how to correct across them, decided by the conclusion you draw:
 
-![Grouped page](img/03_wizard_grouped.png)
+<img src="img/03_wizard_grouped.png" width="640" alt="Grouped page">
 
 - **No correction**: each category is its own conclusion ("it works in HEK", and separately "in CHO").
 - **Family-wise error (Holm-Šídák)**: one conclusion from all categories ("it works in at least one").
@@ -121,7 +121,7 @@ each category. The wizard asks how to correct across them, decided by the conclu
 
 ### Paired data
 
-![Paired](img/03_paired.png)
+<img src="img/03_paired.png" width="400" alt="Paired">
 
 **Paired donors (ratio)**: each donor gave cells for both conditions. The line per donor shows the pairing.
 ExPlot uses a ratio paired t-test, because the effect is a fold change.
@@ -138,7 +138,7 @@ Many cells measured in a few experiments are not independent values. Set the exp
 
 | SuperPlot | Bar graph with replicates |
 |---|---|
-| ![](img/04_superplot.png) | ![](img/04_bar_replicates.png) |
+| <img src="img/04_superplot.png" width="380" alt=""> | <img src="img/04_bar_replicates.png" width="260" alt=""> |
 
 In a bar graph with replicates, the bars and error bars show the replicate means too. The points still show
 every value.
@@ -150,7 +150,7 @@ every value.
 For an XY graph, tick **Fit a curve** in **Format › Curve fit** and choose a model (here the Four-Parameter
 Logistic). Doses spaced by factors get a logarithmic X axis automatically.
 
-![Fit panel](img/05_fit_panel.png)
+<img src="img/05_fit_panel.png" width="360" alt="Fit panel">
 
 - Start values are estimated from the data.
 - **Fixed** holds a parameter at its start value.
@@ -187,7 +187,7 @@ to set the range yourself.
 
 | Dual luciferase | NanoLuc |
 |---|---|
-| ![](img/06_luciferase.png) | ![](img/06_nanoluc.png) |
+| <img src="img/06_luciferase.png" width="420" alt=""> | <img src="img/06_nanoluc.png" width="420" alt=""> |
 
 **Analysis** sets the read, the metric, blank subtraction, the ratio and the SEAP units. **Create data
 sheet** makes a sheet of the results, with sample along X, treatment as groups and replicate as the
