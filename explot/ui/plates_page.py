@@ -13,9 +13,13 @@ from PySide6.QtWidgets import (
     QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
+from pathlib import Path
+
 from ..plates import analysis as A
 from ..plates import readers
 from ..plates.model import ROW_LETTERS, WELL_TYPES, Plate, well_rc
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "sample_data" / "plates"
 from .panels import combo, form_box, muted
 
 # light colours for the sample names on the plate (and darker ones for the type marks)
@@ -537,6 +541,7 @@ class PlatesPage(QWidget):
         m.addAction("Add reads from a file to this plate…", lambda: self.import_file(add=True))
         m.addAction("Rename plate", lambda: self.list.editItem(self.list.currentItem()) if self.list.currentItem()
                     else None)
+        m.addAction("Example plates", self.load_examples)
         m.addSeparator()
         m.addAction("Remove plate", self.remove_plate)
         b_more.setMenu(m)
@@ -544,6 +549,11 @@ class PlatesPage(QWidget):
         row.addWidget(b_imp)
         row.addWidget(b_more)
         ll.addLayout(row)
+        self.b_examples = QPushButton("Open example plates")
+        self.b_examples.setToolTip("Three simulated plates with their layouts: SEAP (kinetic absorbance), dual "
+                                   "luciferase (firefly / Renilla) and NanoLuc (kinetic luminescence)")
+        self.b_examples.clicked.connect(self.load_examples)
+        ll.addWidget(self.b_examples)
         split.addWidget(left)
 
         # centre: read, plate, curves
@@ -835,7 +845,37 @@ class PlatesPage(QWidget):
             self._timer.start()
 
     # ---------------------------------------------------------------------------------- plates
+    def load_examples(self):
+        """The example plates (sample_data/plates): simulated exports, each with its layout and analysis."""
+        folder = EXAMPLES
+        try:
+            spec = json.loads((folder / "layouts.json").read_text(encoding="utf-8"))
+        except OSError:
+            return []
+        added = []
+        for name, info in spec.items():
+            try:
+                found = readers.load(str(folder / name))
+            except Exception:          # noqa: BLE001
+                continue
+            if not found:
+                continue
+            p = found[0]
+            p.layout = {w: dict(v) for w, v in info.get("layout", {}).items()}
+            s = dict(info.get("analysis", {}))
+            if s.get("ratio"):
+                s["ratio"] = {**s["ratio"], "plate": p.id}
+            self.plates.append(p)
+            self.analyses[p.id] = s
+            added.append(p)
+        if added:
+            self._refresh_all(added[0].id)
+            self._edited()
+        return added
+
     def _refresh_all(self, current=None):
+        if hasattr(self, "b_examples"):
+            self.b_examples.setVisible(not self.plates)
         self._filling = True
         self.list.clear()
         for p in self.plates:

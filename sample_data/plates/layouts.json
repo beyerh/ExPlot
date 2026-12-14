@@ -1,0 +1,1360 @@
+{
+ "SEAP kinetic (Tecan).xlsx": {
+  "layout": {
+   "A1": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Control",
+    "replicate": 1
+   },
+   "A2": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Control",
+    "replicate": 1
+   },
+   "A3": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Control",
+    "replicate": 1
+   },
+   "A4": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Control",
+    "replicate": 1
+   },
+   "A5": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Control",
+    "replicate": 1
+   },
+   "A6": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Control",
+    "replicate": 1
+   },
+   "A7": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Control",
+    "replicate": 1
+   },
+   "A8": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Control",
+    "replicate": 1
+   },
+   "A9": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Control",
+    "replicate": 1
+   },
+   "A10": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Control",
+    "replicate": 1
+   },
+   "A11": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Control",
+    "replicate": 1
+   },
+   "A12": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Control",
+    "replicate": 1
+   },
+   "B1": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Induced",
+    "replicate": 1
+   },
+   "B2": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Induced",
+    "replicate": 1
+   },
+   "B3": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Induced",
+    "replicate": 1
+   },
+   "B4": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Induced",
+    "replicate": 1
+   },
+   "B5": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Induced",
+    "replicate": 1
+   },
+   "B6": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Induced",
+    "replicate": 1
+   },
+   "B7": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Induced",
+    "replicate": 1
+   },
+   "B8": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Induced",
+    "replicate": 1
+   },
+   "B9": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Induced",
+    "replicate": 1
+   },
+   "B10": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Induced",
+    "replicate": 1
+   },
+   "B11": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Induced",
+    "replicate": 1
+   },
+   "B12": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Induced",
+    "replicate": 1
+   },
+   "C1": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Control",
+    "replicate": 2
+   },
+   "C2": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Control",
+    "replicate": 2
+   },
+   "C3": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Control",
+    "replicate": 2
+   },
+   "C4": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Control",
+    "replicate": 2
+   },
+   "C5": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Control",
+    "replicate": 2
+   },
+   "C6": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Control",
+    "replicate": 2
+   },
+   "C7": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Control",
+    "replicate": 2
+   },
+   "C8": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Control",
+    "replicate": 2
+   },
+   "C9": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Control",
+    "replicate": 2
+   },
+   "C10": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Control",
+    "replicate": 2
+   },
+   "C11": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Control",
+    "replicate": 2
+   },
+   "C12": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Control",
+    "replicate": 2
+   },
+   "D1": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Induced",
+    "replicate": 2
+   },
+   "D2": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Induced",
+    "replicate": 2
+   },
+   "D3": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Induced",
+    "replicate": 2
+   },
+   "D4": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Induced",
+    "replicate": 2
+   },
+   "D5": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Induced",
+    "replicate": 2
+   },
+   "D6": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Induced",
+    "replicate": 2
+   },
+   "D7": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Induced",
+    "replicate": 2
+   },
+   "D8": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Induced",
+    "replicate": 2
+   },
+   "D9": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Induced",
+    "replicate": 2
+   },
+   "D10": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Induced",
+    "replicate": 2
+   },
+   "D11": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Induced",
+    "replicate": 2
+   },
+   "D12": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Induced",
+    "replicate": 2
+   },
+   "E1": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Control",
+    "replicate": 3
+   },
+   "E2": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Control",
+    "replicate": 3
+   },
+   "E3": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Control",
+    "replicate": 3
+   },
+   "E4": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Control",
+    "replicate": 3
+   },
+   "E5": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Control",
+    "replicate": 3
+   },
+   "E6": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Control",
+    "replicate": 3
+   },
+   "E7": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Control",
+    "replicate": 3
+   },
+   "E8": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Control",
+    "replicate": 3
+   },
+   "E9": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Control",
+    "replicate": 3
+   },
+   "E10": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Control",
+    "replicate": 3
+   },
+   "E11": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Control",
+    "replicate": 3
+   },
+   "E12": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Control",
+    "replicate": 3
+   },
+   "F1": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Induced",
+    "replicate": 3
+   },
+   "F2": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Induced",
+    "replicate": 3
+   },
+   "F3": {
+    "type": "Sample",
+    "sample": "Empty vector",
+    "treatment": "Induced",
+    "replicate": 3
+   },
+   "F4": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Induced",
+    "replicate": 3
+   },
+   "F5": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Induced",
+    "replicate": 3
+   },
+   "F6": {
+    "type": "Sample",
+    "sample": "Promoter WT",
+    "treatment": "Induced",
+    "replicate": 3
+   },
+   "F7": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Induced",
+    "replicate": 3
+   },
+   "F8": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Induced",
+    "replicate": 3
+   },
+   "F9": {
+    "type": "Sample",
+    "sample": "Promoter Δ1",
+    "treatment": "Induced",
+    "replicate": 3
+   },
+   "F10": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Induced",
+    "replicate": 3
+   },
+   "F11": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Induced",
+    "replicate": 3
+   },
+   "F12": {
+    "type": "Sample",
+    "sample": "Promoter Δ2",
+    "treatment": "Induced",
+    "replicate": 3
+   },
+   "H1": {
+    "type": "Blank"
+   },
+   "H2": {
+    "type": "Blank"
+   },
+   "H3": {
+    "type": "Blank"
+   }
+  },
+  "analysis": {
+   "metric": "Slope of the linear range",
+   "blank": true,
+   "average": true,
+   "seap": {},
+   "sheet": "SEAP example"
+  }
+ },
+ "Dual luciferase (MARS).xlsx": {
+  "layout": {
+   "A1": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Vehicle",
+    "replicate": 1
+   },
+   "A2": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Vehicle",
+    "replicate": 1
+   },
+   "A3": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Vehicle",
+    "replicate": 1
+   },
+   "A4": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Vehicle",
+    "replicate": 1
+   },
+   "A5": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Vehicle",
+    "replicate": 1
+   },
+   "A6": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Vehicle",
+    "replicate": 1
+   },
+   "A7": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Vehicle",
+    "replicate": 1
+   },
+   "A8": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Vehicle",
+    "replicate": 1
+   },
+   "A9": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Vehicle",
+    "replicate": 1
+   },
+   "A10": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Vehicle",
+    "replicate": 1
+   },
+   "A11": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Vehicle",
+    "replicate": 1
+   },
+   "A12": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Vehicle",
+    "replicate": 1
+   },
+   "B1": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Stimulus",
+    "replicate": 1
+   },
+   "B2": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Stimulus",
+    "replicate": 1
+   },
+   "B3": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Stimulus",
+    "replicate": 1
+   },
+   "B4": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Stimulus",
+    "replicate": 1
+   },
+   "B5": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Stimulus",
+    "replicate": 1
+   },
+   "B6": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Stimulus",
+    "replicate": 1
+   },
+   "B7": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Stimulus",
+    "replicate": 1
+   },
+   "B8": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Stimulus",
+    "replicate": 1
+   },
+   "B9": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Stimulus",
+    "replicate": 1
+   },
+   "B10": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Stimulus",
+    "replicate": 1
+   },
+   "B11": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Stimulus",
+    "replicate": 1
+   },
+   "B12": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Stimulus",
+    "replicate": 1
+   },
+   "C1": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Vehicle",
+    "replicate": 2
+   },
+   "C2": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Vehicle",
+    "replicate": 2
+   },
+   "C3": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Vehicle",
+    "replicate": 2
+   },
+   "C4": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Vehicle",
+    "replicate": 2
+   },
+   "C5": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Vehicle",
+    "replicate": 2
+   },
+   "C6": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Vehicle",
+    "replicate": 2
+   },
+   "C7": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Vehicle",
+    "replicate": 2
+   },
+   "C8": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Vehicle",
+    "replicate": 2
+   },
+   "C9": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Vehicle",
+    "replicate": 2
+   },
+   "C10": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Vehicle",
+    "replicate": 2
+   },
+   "C11": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Vehicle",
+    "replicate": 2
+   },
+   "C12": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Vehicle",
+    "replicate": 2
+   },
+   "D1": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Stimulus",
+    "replicate": 2
+   },
+   "D2": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Stimulus",
+    "replicate": 2
+   },
+   "D3": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Stimulus",
+    "replicate": 2
+   },
+   "D4": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Stimulus",
+    "replicate": 2
+   },
+   "D5": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Stimulus",
+    "replicate": 2
+   },
+   "D6": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Stimulus",
+    "replicate": 2
+   },
+   "D7": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Stimulus",
+    "replicate": 2
+   },
+   "D8": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Stimulus",
+    "replicate": 2
+   },
+   "D9": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Stimulus",
+    "replicate": 2
+   },
+   "D10": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Stimulus",
+    "replicate": 2
+   },
+   "D11": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Stimulus",
+    "replicate": 2
+   },
+   "D12": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Stimulus",
+    "replicate": 2
+   },
+   "E1": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Vehicle",
+    "replicate": 3
+   },
+   "E2": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Vehicle",
+    "replicate": 3
+   },
+   "E3": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Vehicle",
+    "replicate": 3
+   },
+   "E4": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Vehicle",
+    "replicate": 3
+   },
+   "E5": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Vehicle",
+    "replicate": 3
+   },
+   "E6": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Vehicle",
+    "replicate": 3
+   },
+   "E7": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Vehicle",
+    "replicate": 3
+   },
+   "E8": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Vehicle",
+    "replicate": 3
+   },
+   "E9": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Vehicle",
+    "replicate": 3
+   },
+   "E10": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Vehicle",
+    "replicate": 3
+   },
+   "E11": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Vehicle",
+    "replicate": 3
+   },
+   "E12": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Vehicle",
+    "replicate": 3
+   },
+   "F1": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Stimulus",
+    "replicate": 3
+   },
+   "F2": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Stimulus",
+    "replicate": 3
+   },
+   "F3": {
+    "type": "Sample",
+    "sample": "siControl",
+    "treatment": "Stimulus",
+    "replicate": 3
+   },
+   "F4": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Stimulus",
+    "replicate": 3
+   },
+   "F5": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Stimulus",
+    "replicate": 3
+   },
+   "F6": {
+    "type": "Sample",
+    "sample": "siGene A",
+    "treatment": "Stimulus",
+    "replicate": 3
+   },
+   "F7": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Stimulus",
+    "replicate": 3
+   },
+   "F8": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Stimulus",
+    "replicate": 3
+   },
+   "F9": {
+    "type": "Sample",
+    "sample": "siGene B",
+    "treatment": "Stimulus",
+    "replicate": 3
+   },
+   "F10": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Stimulus",
+    "replicate": 3
+   },
+   "F11": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Stimulus",
+    "replicate": 3
+   },
+   "F12": {
+    "type": "Sample",
+    "sample": "Positive control",
+    "treatment": "Stimulus",
+    "replicate": 3
+   },
+   "H1": {
+    "type": "Blank"
+   },
+   "H2": {
+    "type": "Blank"
+   },
+   "H3": {
+    "type": "Blank"
+   }
+  },
+  "analysis": {
+   "read": "Raw Data (Firefly)",
+   "blank": true,
+   "average": true,
+   "ratio": {
+    "read": "Raw Data (Renilla)",
+    "match": "Same well"
+   },
+   "sheet": "Dual luciferase example"
+  }
+ },
+ "NanoLuc kinetic (Tecan).csv": {
+  "layout": {
+   "A1": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Dark",
+    "replicate": 1
+   },
+   "A2": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Dark",
+    "replicate": 1
+   },
+   "A3": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Dark",
+    "replicate": 1
+   },
+   "A4": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Dark",
+    "replicate": 1
+   },
+   "A5": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Dark",
+    "replicate": 1
+   },
+   "A6": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Dark",
+    "replicate": 1
+   },
+   "A7": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Dark",
+    "replicate": 1
+   },
+   "A8": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Dark",
+    "replicate": 1
+   },
+   "A9": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Dark",
+    "replicate": 1
+   },
+   "A10": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Dark",
+    "replicate": 1
+   },
+   "A11": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Dark",
+    "replicate": 1
+   },
+   "A12": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Dark",
+    "replicate": 1
+   },
+   "B1": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Light",
+    "replicate": 1
+   },
+   "B2": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Light",
+    "replicate": 1
+   },
+   "B3": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Light",
+    "replicate": 1
+   },
+   "B4": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Light",
+    "replicate": 1
+   },
+   "B5": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Light",
+    "replicate": 1
+   },
+   "B6": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Light",
+    "replicate": 1
+   },
+   "B7": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Light",
+    "replicate": 1
+   },
+   "B8": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Light",
+    "replicate": 1
+   },
+   "B9": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Light",
+    "replicate": 1
+   },
+   "B10": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Light",
+    "replicate": 1
+   },
+   "B11": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Light",
+    "replicate": 1
+   },
+   "B12": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Light",
+    "replicate": 1
+   },
+   "C1": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Dark",
+    "replicate": 2
+   },
+   "C2": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Dark",
+    "replicate": 2
+   },
+   "C3": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Dark",
+    "replicate": 2
+   },
+   "C4": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Dark",
+    "replicate": 2
+   },
+   "C5": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Dark",
+    "replicate": 2
+   },
+   "C6": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Dark",
+    "replicate": 2
+   },
+   "C7": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Dark",
+    "replicate": 2
+   },
+   "C8": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Dark",
+    "replicate": 2
+   },
+   "C9": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Dark",
+    "replicate": 2
+   },
+   "C10": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Dark",
+    "replicate": 2
+   },
+   "C11": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Dark",
+    "replicate": 2
+   },
+   "C12": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Dark",
+    "replicate": 2
+   },
+   "D1": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Light",
+    "replicate": 2
+   },
+   "D2": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Light",
+    "replicate": 2
+   },
+   "D3": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Light",
+    "replicate": 2
+   },
+   "D4": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Light",
+    "replicate": 2
+   },
+   "D5": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Light",
+    "replicate": 2
+   },
+   "D6": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Light",
+    "replicate": 2
+   },
+   "D7": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Light",
+    "replicate": 2
+   },
+   "D8": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Light",
+    "replicate": 2
+   },
+   "D9": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Light",
+    "replicate": 2
+   },
+   "D10": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Light",
+    "replicate": 2
+   },
+   "D11": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Light",
+    "replicate": 2
+   },
+   "D12": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Light",
+    "replicate": 2
+   },
+   "E1": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Dark",
+    "replicate": 3
+   },
+   "E2": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Dark",
+    "replicate": 3
+   },
+   "E3": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Dark",
+    "replicate": 3
+   },
+   "E4": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Dark",
+    "replicate": 3
+   },
+   "E5": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Dark",
+    "replicate": 3
+   },
+   "E6": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Dark",
+    "replicate": 3
+   },
+   "E7": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Dark",
+    "replicate": 3
+   },
+   "E8": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Dark",
+    "replicate": 3
+   },
+   "E9": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Dark",
+    "replicate": 3
+   },
+   "E10": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Dark",
+    "replicate": 3
+   },
+   "E11": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Dark",
+    "replicate": 3
+   },
+   "E12": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Dark",
+    "replicate": 3
+   },
+   "F1": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Light",
+    "replicate": 3
+   },
+   "F2": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Light",
+    "replicate": 3
+   },
+   "F3": {
+    "type": "Sample",
+    "sample": "Vector",
+    "treatment": "Light",
+    "replicate": 3
+   },
+   "F4": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Light",
+    "replicate": 3
+   },
+   "F5": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Light",
+    "replicate": 3
+   },
+   "F6": {
+    "type": "Sample",
+    "sample": "Sensor",
+    "treatment": "Light",
+    "replicate": 3
+   },
+   "F7": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Light",
+    "replicate": 3
+   },
+   "F8": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Light",
+    "replicate": 3
+   },
+   "F9": {
+    "type": "Sample",
+    "sample": "Sensor mutant",
+    "treatment": "Light",
+    "replicate": 3
+   },
+   "F10": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Light",
+    "replicate": 3
+   },
+   "F11": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Light",
+    "replicate": 3
+   },
+   "F12": {
+    "type": "Sample",
+    "sample": "Constitutive",
+    "treatment": "Light",
+    "replicate": 3
+   },
+   "H1": {
+    "type": "Blank"
+   },
+   "H2": {
+    "type": "Blank"
+   },
+   "H3": {
+    "type": "Blank"
+   }
+  },
+  "analysis": {
+   "metric": "Area under the curve",
+   "blank": true,
+   "average": true,
+   "sheet": "NanoLuc example"
+  }
+ }
+}

@@ -43,6 +43,8 @@ from .theme import apply_theme
 
 APP_NAME = "ExPlot"
 SAMPLE = Path(__file__).resolve().parents[2] / "sample_data" / "example_data.xlsx"
+# the tutorial (docs/tutorial in the repository; GitHub shows it with its pictures)
+TUTORIAL_URL = "https://github.com/beyerh/ExPlot/blob/next/docs/tutorial/README.md"
 
 
 def in_examples(path):
@@ -194,7 +196,7 @@ class MainWindow(QMainWindow):
         self.act_open = QAction(s.standardIcon(QStyle.SP_DialogOpenButton), "Open…", self,
                                 shortcut=QKeySequence.Open, triggered=self.open_dialog)
         self.act_example = QAction(s.standardIcon(QStyle.SP_FileDialogContentsView), "Example data", self,
-                                   triggered=lambda: self.load_file(str(SAMPLE)))
+                                   triggered=self.open_example)
         self.act_export = QAction(s.standardIcon(QStyle.SP_DialogSaveButton), "Export graph…", self,
                                   shortcut=QKeySequence("Ctrl+E"), triggered=self.export_graph)
         self.act_save = QAction("Save project", self, shortcut=QKeySequence.Save, triggered=self.save_project)
@@ -306,6 +308,8 @@ class MainWindow(QMainWindow):
         v.addSeparator()
         v.addMenu(self.theme_menu)
         h = menu.addMenu("&Help")
+        h.addAction(QAction("Tutorial (online)", self, triggered=self.open_tutorial))
+        h.addSeparator()
         h.addAction(QAction("What each graph type offers", self, triggered=lambda: self.show_guide("Graph types")))
         h.addAction(QAction("Statistics guide", self, triggered=self.show_guide))
         h.addAction(QAction("Methods and citation text…", self, triggered=self.show_methods))
@@ -529,7 +533,7 @@ class MainWindow(QMainWindow):
         b_open = QPushButton("Open data file…", objectName="primary")
         b_open.clicked.connect(self.open_dialog)
         b_ex = QPushButton("Try the example data")
-        b_ex.clicked.connect(lambda: self.load_file(str(SAMPLE)))
+        b_ex.clicked.connect(self.open_example)
         b_empty = QPushButton("New table")
         b_empty.setToolTip("Type your data into a new table, or paste cells copied in Excel, Prism or Numbers "
                            "(Ctrl+V; the first row becomes the column names)")
@@ -544,14 +548,24 @@ class MainWindow(QMainWindow):
         row.addStretch(1)
         hint = QLabel("or drop an Excel, CSV, TSV or TXT file onto this window", objectName="muted",
                       alignment=Qt.AlignCenter)
+        tut = QLabel(f"New to ExPlot? The <a href='{TUTORIAL_URL}'>tutorial</a> walks through the example data, "
+                     "from a first graph to statistics, curve fits, plates and figures.",
+                     objectName="muted", alignment=Qt.AlignCenter, openExternalLinks=True)
         for wid in (title, sub):
             lay.addWidget(wid)
         lay.addSpacing(16)
         lay.addLayout(row)
         lay.addSpacing(8)
         lay.addWidget(hint)
+        lay.addSpacing(18)
+        lay.addWidget(tut)
         lay.addStretch(3)
         return w
+
+    def open_tutorial(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl(TUTORIAL_URL))
 
     def _dock(self, title, widget, area, name):
         dock = QDockWidget(title, self)
@@ -770,6 +784,14 @@ class MainWindow(QMainWindow):
             book = {k: book[k] for k in chosen}
         notes = [n for n in notes if n.split(":", 1)[0] in book]
         return book, f"{len(book)} sheet{'s' if len(book) != 1 else ''}" + ("; " + "; ".join(notes) if notes else "")
+
+    def open_example(self):
+        """The example workbook, with the example plates on the Plates tab."""
+        if self.load_file(str(SAMPLE)):
+            self.plates_page.load_examples()
+            self._dirty = False
+            return True
+        return False
 
     def load_file(self, path, ask=False):
         """Open a project or a data file (replacing the open project).  ``ask``: for an Excel file with
@@ -1706,6 +1728,8 @@ class MainWindow(QMainWindow):
         self.kind.setCurrentText(kind)
         if g["heat_mode"]:
             self.graph_panel.heat_mode.setCurrentText(g["heat_mode"])
+        if kind in ("XY", "XY two Y axes"):
+            self.log_x.setChecked(bool(g.get("log_x")))
         self.graph_panel._y2_wanted = [str(c) for c in g["y2"]]
         self._loading = False
         self._update_visibility()

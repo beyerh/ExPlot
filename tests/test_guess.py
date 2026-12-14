@@ -18,7 +18,7 @@ def test_example_sheets():
                 "Histogram": "Histogram", "Histogram by group": "Histogram", "Heatmap": "Heatmap",
                 "Gene correlation": "Heatmap", "Drug screen": "Heatmap", "Two Y axes": "XY two Y axes",
                 "Two Y axes, cell lines": "XY two Y axes",
-                "Cells from 3 experiments": "Scatter dot", "Embryo phenotypes": "Contingency",
+                "Cells from 4 experiments": "Scatter dot", "Embryo phenotypes": "Contingency",
                 "Genetic cross (counts)": "Contingency", "Fly lifespan": "Survival",
                 "Paired animals": "Scatter dot"}
     book = pd.read_excel(SAMPLE, sheet_name=None)
@@ -98,6 +98,21 @@ def test_odd_sheets_do_not_fail():
     for d in (pd.DataFrame({"a": ["x", "y"]}), pd.DataFrame({"a": [1.0]}), pd.DataFrame({"a": [np.nan, np.nan]}),
               pd.DataFrame({"t": list("abc"), "u": list("abc")})):
         assert guess(d)["kind"]
+
+
+def test_log_x_for_doses_and_dilutions():
+    import pandas as pd
+    from explot.guess import guess
+    def g(x):
+        out = guess(pd.DataFrame({"Dose": x, "Response": [0.1 + 0.37 * k for k in range(len(x))]}))
+        assert out["kind"] == "XY", out
+        return out.get("log_x", False)
+    assert g([0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100])
+    assert g([1, 2, 4, 8, 16, 32, 64, 128])                  # 2-fold dilutions
+    assert not g([0, 0.1, 0.3, 1, 3, 10, 30, 100])          # a zero dose cannot sit on a log axis
+    assert not g([0, 10, 20, 30, 40, 50, 60])               # evenly spaced
+    assert not g([1, 2, 3, 4, 5, 6, 7, 8])
+    assert not g([1, 2, 4, 8])                              # less than two decades
 
 
 if __name__ == "__main__":

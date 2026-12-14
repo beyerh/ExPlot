@@ -24,6 +24,7 @@ a = Analysis(
         (os.path.join(ROOT, "explot", "core", "models.json"), "explot/core"),
         (os.path.join(ROOT, "explot", "ui", "assets"), "explot/ui/assets"),
         (os.path.join(ROOT, "sample_data", "example_data.xlsx"), "sample_data"),
+        (os.path.join(ROOT, "sample_data", "plates"), "sample_data/plates"),
     ] + collect_data_files("certifi"),
     hiddenimports=["openpyxl.cell._writer", "matplotlib.backends.backend_pdf", "matplotlib.backends.backend_svg",
                    "matplotlib.backends.backend_ps", "certifi"],

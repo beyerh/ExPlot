@@ -55,6 +55,18 @@ def _factor(s, n):
     return 2 <= k <= 12 and np.allclose(v, np.round(v)) and len(v) >= 3 * k
 
 
+def _log_steps(x):
+    """X values spaced by factors (1, 3, 10, 30 … or 2-fold dilutions) over at least two decades: a
+    logarithmic axis shows them evenly (dose response, dilution series). Zero and negative values: no."""
+    v = np.unique(pd.to_numeric(x, errors="coerce").dropna().to_numpy(float))
+    if len(v) < 4 or v[0] <= 0 or v[-1] / v[0] < 100:
+        return False
+    ratios = v[1:] / v[:-1]
+    steps = np.diff(v)
+    # factor steps: the ratios stay similar while the steps themselves grow (not evenly spaced)
+    return bool(np.median(ratios) >= 1.5 and steps[-1] / steps[0] >= 10)
+
+
 def guess(df):
     """{"kind", "x", "y": [...], "group", "replicate", "heat_mode", "y2": [...], "why"} for ``df``."""
     n = len(df)
@@ -158,6 +170,8 @@ def guess(df):
             out["replicate"] = reps[0]
         ys = ys if len(ys) > 1 and not grp else ys[:1]
         out.update(kind="XY", x=first, y=ys, group=grp, why=f"numeric X '{first}'")
+        if _log_steps(df[first]):           # doses, dilutions: X spaced by factors over decades
+            out.update(log_x=True, why=f"numeric X '{first}' in steps by a factor: logarithmic X")
         if len(ys) >= 2:                    # very different scales: a second Y axis
             with np.errstate(all="ignore"), warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)      # an empty column has no median

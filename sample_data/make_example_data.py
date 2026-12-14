@@ -23,7 +23,7 @@ RENAME = {
     "Two_Groups_Multiple_Cat": "Two groups × categories",
     "Three_Groups_Multiple_Cat": "Three groups × categories",
     "Groups_Multiple_Metrics": "Groups × several metrics",
-    "SuperPlot_Replicates": "Cells from 3 experiments",
+    "SuperPlot_Replicates": "Cells from 4 experiments",
     "Estimation_Paired": "Paired animals",
     "xy": "XY data",
     "xy_log": "XY on a log scale",
@@ -112,12 +112,23 @@ def new_sheets():
     od = 0.06 + (2.9 - 0.06) / (1 + (np.maximum(conc, 1e-9) / 180) ** -1.15)
     out["ELISA standard curve"] = pd.DataFrame({"Standard (pg/mL)": conc,
                                                 "OD450": np.round(od * rng.lognormal(0, 0.03, len(conc)), 3)})
+    # dose response: half-log doses in triplicate, one curve per condition (own seed: the sheets above keep
+    # their values). Control EC50 1 µM; Drug1 shifts the curve 5-fold to the right; Drug2 lowers the top
+    r2 = np.random.default_rng(31)
+    doses = np.array([0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100])
+    rows = []
+    for cond, ec50, top in (("Control", 1.0, 1.0), ("Drug1", 5.0, 1.0), ("Drug2", 1.0, 0.6)):
+        for d in doses:
+            for _ in range(3):
+                y = 0.02 + (top - 0.02) / (1 + (ec50 / d) ** 1.0)
+                rows.append((d, cond, round(float(y + r2.normal(0, 0.035)), 3)))
+    out["Dose response"] = pd.DataFrame(rows, columns=["Dose (uM)", "Condition", "Response"])
     return out
 
 
 ORDER = ["Reporter assay", "Two conditions", "Three conditions", "Three conditions, small n", "One condition",
          "Many conditions", "Several measurements", "Outlier check", "Paired donors (ratio)", "Paired animals",
-         "Cells from 3 experiments", "Western blot", "Published means (SD, n)", "Two groups × categories",
+         "Cells from 4 experiments", "Western blot", "Published means (SD, n)", "Two groups × categories",
          "Three groups × categories", "Groups × several metrics", "Body weight over time", "qPCR Ct values",
          "Proteomics KO vs WT", "XY data", "XY on a log scale", "XY in triplicate", "Dose response",
          "Dose response, two columns", "ELISA standard curve", "Glucose tolerance", "Two Y axes",

@@ -60,8 +60,13 @@ Gear Lever or AppImageLauncher.
 
 ## Getting started
 
+The **[tutorial](docs/tutorial/README.md)** walks through ExPlot with pictures, using the example data: a
+first graph, graph types, statistics and the Test wizard, replicates, curve fitting, plate reader data and
+figures.
+
 1. **Open** a data file (`.xlsx`, `.xls`, `.csv`, `.tsv`, `.txt`), or drag it onto the window. To try
-   ExPlot first, click **Example data**: it has a sheet for every kind of graph. Or click **New
+   ExPlot first, click **Example data**: it has a sheet for every kind of graph, and three example
+   plates (SEAP, dual luciferase, NanoLuc) on the Plates tab. Or click **New
    table** and type your data, or paste cells copied in Excel, Prism or Numbers (Ctrl+V): the first
    row becomes the column names when it holds text, and decimal commas are read. File › New sheet
    from clipboard (Ctrl+Shift+V) does both in one step.

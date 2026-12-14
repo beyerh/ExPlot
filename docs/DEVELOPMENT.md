@@ -71,7 +71,7 @@ pairs**, corrected only for the comparisons made. Brackets or stars above groups
 **SuperPlots** (Lord et al. 2020, J Cell Biol): Scatter dot + a replicate column
 shows every value coloured by replicate, replicate means as large symbols, and runs
 the statistics on the replicate means (n = experiments, not cells). Paired tests match
-conditions by replicate. Example: sheet `Cells from 3 experiments`.
+conditions by replicate. Example: sheet `Cells from 4 experiments`.
 
 **Format › Curve fit** (XY): 33 built-in models plus your own (model editor,
 formula check, import of ExPlot `fitting_models.json`). Per parameter: start value,
@@ -259,3 +259,14 @@ See `NOTES.md` for ideas taken from other software and what is still missing.
 private types on the pasteboard, so the data is written with NSPasteboard through `osascript -l
 JavaScript` (com.adobe.pdf, public.svg-image, public.png). Elsewhere Qt's clipboard: SVG as
 `image/svg+xml` plus a PNG. EMF (Windows Office vector) is not possible with matplotlib.
+
+## Example data and tutorial
+
+- `sample_data/make_example_data.py` rebuilds `example_data.xlsx` (fixed seeds: the same file every run).
+- `sample_data/make_example_plates.py` rebuilds the simulated plate reader exports in `sample_data/plates/`
+  and `layouts.json`, the layout and analysis ExPlot applies when it opens them (Example data, or Plates ›
+  Open example plates). They are simulated; never put real lab data there.
+- `docs/tutorial/README.md` is the tutorial (Help › Tutorial opens it on GitHub). Its pictures are made by
+  `.venv/bin/python docs/tutorial/make_screenshots.py` (optionally with chapter names: `statistics plates`)
+  from the example data with Qt's test settings; rerun it before a release when the interface changed.
+

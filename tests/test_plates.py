@@ -458,6 +458,40 @@ def test_plates_tab_end_to_end():
         del app
 
 
+def test_example_plates_open_with_layouts_and_results():
+    """Example data brings three simulated plates, labelled and analysed (sample_data/plates)."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QStandardPaths
+    from PySide6.QtWidgets import QApplication
+    QStandardPaths.setTestModeEnabled(True)
+    app = QApplication.instance() or QApplication([])
+    from explot.ui.main_window import MainWindow
+    w = MainWindow()
+    assert w.open_example() and not w._dirty
+    pg = w.plates_page
+    assert [p.name for p in pg.plates] == ["SEAP kinetic (Tecan)", "Dual luciferase (MARS)", "NanoLuc kinetic (Tecan)"]
+    assert not pg.b_examples.isVisibleTo(pg)
+    means = {}
+    for i, p in enumerate(pg.plates):
+        pg.list.setCurrentRow(i)
+        pg._recompute()
+        app.processEvents()
+        sheet = pg.result[0]
+        v = sheet.columns[-2]
+        assert len(sheet) == 24 and sheet[v].notna().all(), (p.name, sheet)
+        means[p.name] = sheet.pivot_table(index="Sample", columns="Treatment", values=v, aggfunc="mean")
+    seap = means["SEAP kinetic (Tecan)"]
+    assert pg.plates[0].wells_of("Blank") == ["H1", "H2", "H3"]
+    assert 4 < seap.loc["Promoter WT", "Induced"] / seap.loc["Promoter WT", "Control"] < 8
+    luc = means["Dual luciferase (MARS)"]
+    assert 4 < luc.loc["siControl", "Stimulus"] / luc.loc["siControl", "Vehicle"] < 9
+    assert luc.loc["siGene A", "Stimulus"] / luc.loc["siGene A", "Vehicle"] < 2.5
+    assert any("OVER" in n for r in pg.plates[2].reads for n in r.notes)
+    w._dirty = False
+    pg.plates = []
+    w.close()
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
