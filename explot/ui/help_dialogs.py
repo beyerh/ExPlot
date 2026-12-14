@@ -181,6 +181,7 @@ class TestWizard(QDialog):
     each suggestion are shown with the question. Nothing is applied before Apply."""
     guide_requested = Signal()
     SUGGESTED = "\n← suggested by your data"
+    USUAL = "\n← the usual choice"
 
     def __init__(self, parent, stats, settings, groups, data=None):
         """data: {"df", "x", "value", "hue", "replicate"} of the graph, to look at the other columns."""
@@ -639,9 +640,13 @@ class TestWizard(QDialog):
                 want = 1 if self._ranks_now and lo >= advice.SHAPE_N else 0
             self.ranks.button(want).setChecked(True)
             self._values_set = True
+        # the data only decide here when the groups are clearly skewed (ranks); otherwise means are marked
+        # as what they are, the usual choice, not as something the data asked for
         for i in (0, 1, 2):
             b = self.ranks.button(i)
-            b.setText(b.text().replace(self.SUGGESTED, "") + (self.SUGGESTED if judged and i == suggest else ""))
+            mark = (self.SUGGESTED if judged and i == suggest == 1 else
+                    self.USUAL if i == 0 and not (judged and suggest == 1) else "")
+            b.setText(b.text().replace(self.SUGGESTED, "").replace(self.USUAL, "") + mark)
         out = ["<b>Means</b> (mean ± SD on the graph, Welch's tests) are the usual choice and fit most data, "
                "including values whose SD grows with the mean: Welch's tests allow unequal SDs. Results are "
                "differences in the unit of the measurement.",

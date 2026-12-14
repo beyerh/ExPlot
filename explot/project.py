@@ -50,6 +50,8 @@ def upgrade_state(state):
     order = [i for i in (state.get("order") or []) if i in ids]
     state["order"] = order + [i for i in ids if i not in order]     # the navigator's list of graphs
     state.setdefault("layouts", None)
+    if "plates" in state and not isinstance(state["plates"], dict):      # plate reader data (Plates tab)
+        state.pop("plates")
     ex = state.get("excluded")
     state["excluded"] = {str(k): [[int(r), str(c)] for r, c in v] for k, v in ex.items()} \
         if isinstance(ex, dict) else {}       # values kept in the table but left out (sheet -> cells)

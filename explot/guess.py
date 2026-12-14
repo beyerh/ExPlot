@@ -21,7 +21,7 @@ EVENT_WORDS = re.compile(r"(?i)\b(event|events|death|dead|died|status|censor|cen
 COUNT_WORDS = re.compile(r"(?i)\b(n|count|counts|number|frequency|freq|total)\b")
 ERROR_WORDS = re.compile(r"(?i)^\s*(sd|s\.d\.|sem|s\.e\.m\.|se|std|stdev|st\.? ?dev\.?|standard (deviation|error)"
                          r"|error|err)\b")
-N_WORDS = re.compile(r"(?i)^\s*(n|count|replicates|n \(.*\))\s*$")
+N_WORDS = re.compile(r"(?i)^\s*(n|count|replicates|wells|n \(.*\))\s*$")
 CT_WORDS = re.compile(r"(?i)^\s*(ct|cq|c\(t\)|ct mean|cq mean|cт)\s*$")
 TARGET_WORDS = re.compile(r"(?i)\b(target|gene|detector|primer|assay)\b")
 SAMPLE_WORDS = re.compile(r"(?i)\b(sample|sample name|well name)\b")
@@ -61,6 +61,12 @@ def guess(df):
     cols = list(df.columns)
     ids = [c for c in cols if _is_id(df[c], n)]
     numeric = [c for c in cols if _numeric(df[c])]
+    # replicates numbered 1, 2, 3 (a plate's 'Replicate', an 'Experiment' column) name replicates, not values
+    for c in list(numeric):
+        v = pd.to_numeric(df[c], errors="coerce").dropna()
+        if (REPLICATE_WORDS.search(str(c)) and len(numeric) > 1 and len(v) and np.allclose(v, np.round(v))
+                and 2 <= v.nunique() <= max(2, n // 2)):
+            numeric.remove(c)
     text = [c for c in cols if c not in numeric]
     binary = [c for c in numeric if _is_binary(df[c])]
     levels = {c: df[c].dropna().nunique() for c in cols}
@@ -205,6 +211,8 @@ def guess(df):
                 break
     if group and REPLICATE_WORDS.search(str(group)) and not subject:
         subject, group = group, None        # e.g. 'Experiment': replicates, not a comparison group
+    if len(values) > 1:                     # a count of wells or animals beside the values is not one of them
+        values = [c for c in values if not N_WORDS.search(str(c))] or values
     ys = values if not group else values[:1]   # several value columns without groups: side by side
     out.update(kind="Scatter dot" if subject else "Bar", x=x, y=ys or numeric[:1], group=group,
                replicate=subject, why=(f"the same {subject} at every {x}, in groups of {group}"

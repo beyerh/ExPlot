@@ -109,8 +109,20 @@ panels and changes a list or number only after you clicked it.
 - `explot/models.py`: built-in + user model library. `project.py`: project files.
 - `explot/core/`: stats, fitting, dataio, models.json (from ExPlot 0.8.2, stats extended).
 - `explot/ui/`: main window, panels (graph, statistics, curve fit), model editor, theme.
+- `explot/plates/`: plate reader data without Qt. `model.py` (`Plate`: reads and the well layout;
+  `Read`: a DataFrame time × wells, one row for endpoint reads), `readers.py` (finds wells listed down or
+  across, split Well Row / Col, plate grids, kinetic time or cycle rows, MARS contents; old BIFF2 .xls
+  through xlrd (Berthold); blanks inferred from the reader's blank correction; detector ceilings masked;
+  duplicate sheets dropped; `load(path)`, `from_frame(df)`, `doubts(plate)` for the import check,
+  `pairs` / `combine` for reporter files saved apart), `analysis.py` (`linear_range`: quadratic fits of all windows, the longest window whose
+  rate is within `max_change` of a cautious reference rate and whose scatter matches the reader's noise;
+  the whole run for low wells; no window across a one-reading jump; a plateau is flagged;
+  `compute(plates, spec)` → sheet, per-well details, notes; SEAP U/L = slope / (ε·path) · 10⁶ · well
+  volume / sample volume · dilution). `ui/plates_page.py`: the Plates tab (view 4); its state is
+  `project_state()["plates"]` (plates as JSON and one analysis spec per plate id). The sheet it makes is
+  replaced through `MainWindow.put_sheet`, so the sheet's graphs keep their settings.
 - `tests/`: `.venv/bin/python tests/test_app.py` (and test_stats / test_fitting / test_dataio /
-  test_guess / test_results_view / test_editing / test_updates). `python run.py --self-test` opens
+  test_guess / test_results_view / test_editing / test_updates / test_plates). `python run.py --self-test` opens
   the example data, draws every sheet, saves and reopens a project and exports a graph.
 - `explot/provenance.py`: which package function computes each test (shown in Statistical Details, the
   exported tables, the methods text and the reports of contingency, survival and fits) and the package

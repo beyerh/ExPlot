@@ -258,6 +258,9 @@ class MainWindow(QMainWindow):
         self.act_replace_data.setToolTip("Same experiment, new numbers: the sheet's graphs keep all their settings")
         m.addAction(self.act_replace_data)
         m.addAction(self.act_example)
+        m.addAction(QAction("Import plate reader data…", self, triggered=self.import_plates,
+                            toolTip="A plate reader export: label the wells, analyse endpoint or kinetic reads, "
+                                    "ratios and SEAP, and get a data sheet"))
         m.addSeparator()
         m.addAction(QAction("New sheet from clipboard", self, shortcut=QKeySequence("Ctrl+Shift+V"),
                             triggered=self.paste_sheet))
@@ -296,7 +299,8 @@ class MainWindow(QMainWindow):
         an.addSeparator()
         an.addAction(QAction("Include all excluded values of this sheet", self, triggered=self.include_all))
         v = menu.addMenu("&View")
-        for text, idx, key in (("Graph", 0, "Ctrl+1"), ("Data table", 1, "Ctrl+2"), ("Gallery of all graphs", 3, "Ctrl+3")):
+        for text, idx, key in (("Graph", 0, "Ctrl+1"), ("Data table", 1, "Ctrl+2"), ("Gallery of all graphs", 3, "Ctrl+3"),
+                               ("Plates (plate reader data)", 4, "Ctrl+4")):
             v.addAction(QAction(text, self, shortcut=QKeySequence(key),
                                 triggered=lambda _=False, i=idx: self._view_shortcut(i)))
         v.addSeparator()
@@ -467,6 +471,10 @@ class MainWindow(QMainWindow):
         from .gallery import Gallery
         self.gallery = Gallery(self)
         self.tabs.addTab(self.gallery, "Gallery")
+        from .plates_page import PlatesPage
+        self.plates_page = PlatesPage(self)
+        self.tabs.addTab(self.plates_page, "Plates")
+        self.plates_page.changed.connect(self.mark_dirty)
         self.figure_page.changed.connect(lambda: QTimer.singleShot(0, self.navigator.refresh))
         self.figure_page.changed.connect(self.mark_dirty)
         self.figure_page.edited.connect(self.mark_dirty)
@@ -479,7 +487,8 @@ class MainWindow(QMainWindow):
         vb.addWidget(self.crumb, 1)
         self.view_buttons = {}
         for text, idx, tip in (("Graph", 0, "Edit the graph (Ctrl+1)"), ("Table", 1, "The data of this sheet (Ctrl+2)"),
-                               ("Gallery", 3, "All graphs of the project side by side; click one to edit it (Ctrl+3)")):
+                               ("Gallery", 3, "All graphs of the project side by side; click one to edit it (Ctrl+3)"),
+                               ("Plates", 4, "Plate reader data: the plate layout and its analysis (Ctrl+4)")):
             b = QToolButton(text=text, checkable=True, objectName="segment")
             b.setToolTip(tip)
             # toggled, not clicked: an accessibility press (VoiceOver) toggles the button without a click
@@ -525,8 +534,12 @@ class MainWindow(QMainWindow):
         b_empty.setToolTip("Type your data into a new table, or paste cells copied in Excel, Prism or Numbers "
                            "(Ctrl+V; the first row becomes the column names)")
         b_empty.clicked.connect(lambda: self.new_sheet())
+        b_plate = QPushButton("Plate reader data…")
+        b_plate.setToolTip("Import a plate reader export (CLARIOstar, Tecan, …), label the wells and analyse it")
+        b_plate.clicked.connect(self.import_plates)
         row.addWidget(b_open)
         row.addWidget(b_empty)
+        row.addWidget(b_plate)
         row.addWidget(b_ex)
         row.addStretch(1)
         hint = QLabel("or drop an Excel, CSV, TSV or TXT file onto this window", objectName="muted",
@@ -908,6 +921,8 @@ class MainWindow(QMainWindow):
         self.previews = {k: v for k, v in state["previews"].items() if k in book and isinstance(v, dict)}
         self.draft, self._draft_base = False, None
         self.figure_page.set_state((state or {}).get("layouts"))
+        if not getattr(self, "_keep_plates", False):
+            self.plates_page.set_state((state or {}).get("plates"))
         self.current_sheet = None
         self.history, self.future = [], []
         self.data_revs = {}
@@ -1164,7 +1179,7 @@ class MainWindow(QMainWindow):
                                      "paste it into Excel, Prism or Numbers.", 6000)
 
     def _view_shortcut(self, index):
-        if self.df is None:
+        if self.df is None and index != 4:
             return
         if index == 3:
             self.show_gallery()
@@ -1257,6 +1272,35 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Type your data, or paste cells from Excel, Prism or Numbers (Ctrl+V): "
                                          "the first row becomes the column names.", 10000)
         return name
+
+    def put_sheet(self, name, df, quiet=False):
+        """Put ``df`` into sheet ``name`` (made from the Plates tab): new, or its data replaced so that its
+        graphs show the new numbers. quiet: stay on the page that is shown. Returns the sheet name."""
+        if self.book and name in self.book:
+            if name == self.current_sheet:
+                self.table_model.change(lambda _df: df.copy(), "Data of the plate updated", moved=lambda _ex: set())
+            else:
+                self.book[name] = df.copy()
+                self.excluded.pop(name, None)
+                self.data_revs[name] = self.data_revs.get(name, 0) + 1
+                self.mark_dirty()
+            return name
+        self._keep_plates = True            # a new project keeps the plates it was made from
+        try:
+            made = self.new_sheet(df.copy(), name)
+        finally:
+            self._keep_plates = False
+        if made:
+            self.mark_dirty()
+            if not quiet:
+                self._go_view(0)
+                self.statusBar().showMessage(f"Sheet '{made}' made from the plate: it follows changes of the layout "
+                                             "and the analysis (Plates tab).", 10000)
+        return made
+
+    def import_plates(self):
+        self._go_view(4)
+        self.plates_page.import_file()
 
     def paste_sheet(self):
         """A new sheet from the table on the clipboard (copied in Excel, Prism, Numbers or a text file)."""
@@ -1537,11 +1581,20 @@ class MainWindow(QMainWindow):
         """0 graph, 1 data table, 2 figure, 3 gallery of all graphs."""
         if index != 2:
             self.edit_banner.setVisible(self.edit_banner.isVisible() and index == 0)
+        was_plates = self.tabs.currentIndex() == 4
         self.tabs.setCurrentIndex(index)
+        # the Plates tab needs the width: the Format and Results panels make no sense there
+        if index == 4 and not was_plates:
+            self._docks_before = {d: d.isVisible() for d in (self.format_dock, self.results_dock)}
+            for d in self._docks_before:
+                d.hide()
+        elif index != 4 and was_plates:
+            for d, vis in getattr(self, "_docks_before", {}).items():
+                d.setVisible(vis)
         for i, b in self.view_buttons.items():
             b.setChecked(i == index)
         self.copy_table_btn.setVisible(index == 1)
-        self.view_bar.setVisible(index != 2 and self.df is not None)
+        self.view_bar.setVisible(index == 4 or (index != 2 and self.df is not None))
         if index == 3:
             self._store_current()
             self.gallery.refresh()
@@ -1549,10 +1602,14 @@ class MainWindow(QMainWindow):
         self.navigator.show_current()
 
     def _update_crumb(self):
-        if self.df is None:
+        if self.df is None and self.tabs.currentWidget() is not self.plates_page:
             self.crumb.setText("")
             return
         import html
+        if self.tabs.currentWidget() is self.plates_page:
+            self.crumb.setText("Project  ›  <b>Plates</b>  ·  plate layout and analysis; the data sheet it makes "
+                               "is linked")
+            return
         if self.tabs.currentWidget() is self.gallery:
             n = len(self.graph_order)
             self.crumb.setText(f"Project  ›  <b>All graphs</b> ({n})  ·  click one to edit it")
@@ -2130,6 +2187,7 @@ class MainWindow(QMainWindow):
         self.all_graphs()
         state = {"current": self.current_sheet, "sheets": self.graphs, "order": self.graph_order,
                  "layouts": self.figure_page.state(), "previews": self.previews,
+                 "plates": self.plates_page.state(),
                  "excluded": {k: sorted([r, c] for r, c in v) for k, v in self.excluded.items()
                               if v and k in self.book}}
         state["library"] = self._used_library(state)
@@ -2197,6 +2255,15 @@ class MainWindow(QMainWindow):
 
     def maybe_save(self):
         """Before the project is closed: save, don't save, or stay (False)."""
+        if not self.book and self.plates_page.plates and not getattr(self, "_keep_plates", False):
+            box = QMessageBox(QMessageBox.Warning, "Plates not saved",
+                              "The plates and their layouts are saved with a project, which needs a data sheet: "
+                              "make one in Plates › Analysis › Create data sheet, then save.", parent=self)
+            box.addButton("Close anyway", QMessageBox.DestructiveRole)
+            stay = box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(stay)
+            box.exec()
+            return box.clickedButton() is not stay
         if not self._dirty or not self.book:
             return True
         name = os.path.basename(self.project_path or self.file_path or "") or "this project"
@@ -2757,6 +2824,10 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        if self.tabs.currentWidget() is self.plates_page:            # plate reader exports: new plates
+            paths = [u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()]
+            QTimer.singleShot(0, lambda: self.plates_page.import_files(paths))
+            return
         for url in event.mimeData().urls():
             path = url.toLocalFile()
             if path.lower().endswith(DATA_SUFFIXES):

@@ -225,6 +225,31 @@ heatmap, contingency table, Kaplan–Meier survival and estimation plots.
 - Ten point symbols; pictures of the symbols, lines, caps and fills in the Style choices; *Restore defaults* on each
   Format tab
 
+**Plate reader data:** the **Plates** tab (*File › Import plate reader data…*) reads plate reader
+exports (BMG CLARIOstar / MARS, Berthold CENTRO / MikroWin including old .xls files, Tecan tables and
+plate views, and other readers' Excel, CSV or text exports; several reads or a kinetic run per file,
+partly filled plates; OVER values and readings at the detector's limit left out with a note) and shows
+the plate. You can drop files onto the tab:
+- When a file leaves doubt (a read without a name, cycle numbers instead of times, few wells), an import
+  check shows what was found: untick reads, rename them, set the minutes per cycle (*More › Import with
+  preview…* always shows it). The reader's own blank correction tells which wells are blanks.
+- Files from a dual-reporter assay saved one per reporter (FLuc1 / RLuc1, NLuc1 / SEAP1) are offered
+  to be combined into one plate with both reads, ready for their ratio
+- Label the wells: drag across wells, click a row letter or column number, then give them a sample,
+  a treatment and a replicate (the independent experiment); Blank, Standard, Control or Empty wells;
+  number samples or replicates across or down; copy wells (Ctrl+C or right-click) and paste them
+  elsewhere with their labels, then rename; paste a block of names copied from Excel; save a layout and
+  use it on the next plate
+- Endpoint reads (e.g. fluorescence) or kinetic reads (absorbance, luminescence): the slope over the
+  linear range of each well (found automatically after any lag and before the slowing, the whole run for
+  low or background wells, never across a jump of one reading; or dragged on the curves), the steepest
+  slope, the area under the curve or the last reading; blanks subtracted
+- Ratios of two reads on the same plate or on another plate, matched by well or by sample
+- **SEAP:** activity in U/L from the slope of A405 with Lambert–Beer (ε, path length, well and sample
+  volume, pre-dilution)
+- The result is an ordinary data sheet (Sample, Treatment, Replicate, value; technical replicates
+  averaged if you like) that stays linked: change the layout or the analysis and its graphs follow
+
 **Figures:** the **Figure** tab arranges several graphs on one page with panel letters (A, a, A), …),
 lines up the plot areas and checks the width against common journal column widths. Panels stay
 linked to their graph: change the graph, and the figure follows.
