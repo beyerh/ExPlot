@@ -750,7 +750,7 @@ class ExPlotApp:
                         }).dropna().sort_values('x')
                         if not df_band.empty:
                             ax.fill_between(df_band['x'], df_band['y'] - df_band['yerr'], df_band['y'] + df_band['yerr'],
-                                            color=c, alpha=0.18, zorder=1)
+                                            color=c, alpha=0.18, zorder=1, linewidth=0)
 
                     if connect:
                         ax.plot(x, y, color='black' if line_black else c, linewidth=linewidth, alpha=0.7,
@@ -806,7 +806,7 @@ class ExPlotApp:
                     }).dropna().sort_values('x')
                     if not df_band.empty:
                         ax.fill_between(df_band['x'], df_band['y'] - df_band['yerr'], df_band['y'] + df_band['yerr'],
-                                        color=c, alpha=0.18, zorder=1)
+                                        color=c, alpha=0.18, zorder=1, linewidth=0)
                 if connect:
                     ax.plot(x_sorted_numeric, y_means_numeric,
                             color='black' if line_black else c,
@@ -848,7 +848,7 @@ class ExPlotApp:
                         x_sorted_numeric = pd.to_numeric(x_sorted, errors='coerce')
                         min_vals_numeric = pd.to_numeric(min_vals, errors='coerce')
                         max_vals_numeric = pd.to_numeric(max_vals, errors='coerce')
-                        ax.fill_between(x_sorted_numeric, min_vals_numeric, max_vals_numeric, color=c, alpha=0.18, zorder=1)
+                        ax.fill_between(x_sorted_numeric, min_vals_numeric, max_vals_numeric, color=c, alpha=0.18, zorder=1, linewidth=0)
                     if connect:
                         x_sorted = np.sort(group[x_col].unique())
                         means = [group[group[x_col] == x][value_col].mean() for x in x_sorted]
@@ -873,7 +873,7 @@ class ExPlotApp:
                     x_sorted_numeric = pd.to_numeric(x_sorted, errors='coerce')
                     min_vals_numeric = pd.to_numeric(min_vals, errors='coerce')
                     max_vals_numeric = pd.to_numeric(max_vals, errors='coerce')
-                    ax.fill_between(x_sorted_numeric, min_vals_numeric, max_vals_numeric, color=c, alpha=0.18, zorder=1)
+                    ax.fill_between(x_sorted_numeric, min_vals_numeric, max_vals_numeric, color=c, alpha=0.18, zorder=1, linewidth=0)
                 if connect:
                     x_sorted = _sorted_levels(df_plot[x_col])
                     means = [df_plot[df_plot[x_col] == x][value_col].mean() for x in x_sorted]
@@ -1002,7 +1002,7 @@ class ExPlotApp:
                                   else f'{level_text} {band_kind.lower()}')
                     ax.fill_between(*band, alpha=0.2,
                                     color='black' if self.fitting_use_black_bands_var.get() else fit_color,
-                                    label=band_label if allow_legend else '_nolegend_')
+                                    linewidth=0, label=band_label if allow_legend else '_nolegend_')
                 output.append(self._format_fit_result(title, res, model_info))
 
             if notes:
@@ -8684,6 +8684,21 @@ class ExPlotApp:
                                 else:
                                     bar.set_edgecolor(outline_color)
                                     bar.set_linewidth(max(linewidth, 0.5))
+
+                # Bars end exactly at their value (as in GraphPad Prism): without an outline no edge is
+                # drawn (an edge centred on the bar's border made it 0.5 linewidth too tall and wide), and
+                # an outline lies inside the bar (twice the width, clipped to the bar)
+                bar_axes = [ax]
+                if self.ybreak_enabled and getattr(self, 'ax_upper', None) is not None:
+                    bar_axes.append(self.ax_upper)
+                outlined = getattr(self, 'bar_outline_var', None) is not None and self.bar_outline_var.get()
+                for bar_ax in bar_axes:
+                    for bar in bar_ax.patches:
+                        if outlined:
+                            bar.set_linewidth(2 * bar.get_linewidth())
+                            bar.set_clip_path(bar)
+                        else:
+                            bar.set_linewidth(0)
             elif plot_kind == "box":
                 # For ungrouped data, we need to adjust the boxplot parameters
                 # to ensure proper centering over X-values
