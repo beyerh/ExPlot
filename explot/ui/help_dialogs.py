@@ -55,14 +55,17 @@ bar, box, violin, scatter dot, XY and histogram graphs; X on XY graphs.</p>""",
 of cells or wells. Choose the replicate column: ExPlot then tests replicate means (SuperPlot).</li>
 <li><b>Welch by default:</b> Welch's t-test and Welch's ANOVA do not assume equal variances and lose almost
 nothing when the variances are equal.</li>
-<li><b>Fold changes (log scale):</b> concentrations, enzyme and reporter activities (SEAP, luciferase),
-expression levels, counts and titers change by factors: a treatment doubles them rather than adding a fixed
-amount. Their SD then grows with the mean, and tests of the raw means give the groups with high values most of
-the weight (in a two-way ANOVA the pooled variance and the interaction mislead too). <i>Compare on a log
-scale</i> (Format › Statistics, or the test wizard) tests the logarithms: the spreads become similar and the
-results are ratios of geometric means with their CIs (1 = no difference). Decide it from what you measured,
-not by trying both scales; ExPlot points it out when the SD grows with the mean. Values must be above 0 (no
-background subtraction to 0 or below). Rank tests give the same result on either scale.</li>
+<li><b>Mean ± SD and Welch's tests are the default</b>, also for luciferase, ELISA or expression values
+whose SD grows with the mean: Welch's tests allow unequal SDs, and the results are differences in the unit of
+the measurement.</li>
+<li><b>When to compare fold changes (log scale):</b> when the question is "by how many fold?" rather than "by
+how much?": induction relative to a control (reporter assays, gene expression), concentrations or titers over
+several orders of magnitude, or results you will report as "3.2-fold (95 % CI 2.1–4.8)". It also helps a
+two-way ANOVA, which pools one variance for all cells, when the SD grows with the mean. <i>Compare on a log
+scale</i> (Format › Statistics › Scale, or the test wizard) tests the logarithms; results are ratios of
+geometric means with their CIs (1 = no change). The graph still shows mean ± SD; for fold changes on the graph
+as well, normalise to the control (Data › fold change) and use a log Y axis. Decide it from the question, not
+by trying both scales. Values must be above 0. Rank tests give the same result on either scale.</li>
 <li><b>Non-parametric tests</b> suit skewed data or outliers, but have little power with very small n
 (with n = 3 per group Mann-Whitney can never reach p &lt; 0.05, nor Wilcoxon signed-rank with 5 or fewer
 pairs).</li>
@@ -321,8 +324,8 @@ class TestWizard(QDialog):
             "How should the values be compared?",
             [("By their means (t-test, ANOVA): differences in the unit of the measurement", True),
              ("By ranks (non-parametric): skewed values, outliers, or scores and ranks", False),
-             ("As fold changes (log scale): concentrations, activities, expression levels, counts, titers",
-              False)],
+             ("As fold changes (log scale): the question is \u201cby how many fold?\u201d (induction, expression, "
+              "titers)", False)],
             "")
         log_button = self.ranks.button(2)
         self.ranks_page.layout().insertWidget(2, log_button)          # shown second, after means
@@ -623,10 +626,10 @@ class TestWizard(QDialog):
         lo, hi = self._n()
         skewed = self._skewed()
         mult = self.spread is not None and self.spread.multiplicative
-        # the data's suggestion: fold changes when the SD grows with the mean, ranks for skewed values
-        # that cannot be logged, else nothing to mark (too few values say nothing about the shape)
+        # the data's suggestion: means (Welch allows an SD that grows with the mean), ranks for clearly
+        # skewed groups; fold changes depend on the question, so they are explained, never suggested
         judged = bool(self.fams) and (mult or skewed or lo >= advice.SHAPE_N)
-        suggest = 2 if mult else (2 if skewed and self.positive else 1 if skewed else 0)
+        suggest = 1 if skewed and not mult else 0
         if not getattr(self, "_values_set", False):     # first visit: start from the data
             if self._log_now and self.ranks.button(2).isEnabled():
                 want = 2
@@ -639,12 +642,15 @@ class TestWizard(QDialog):
         for i in (0, 1, 2):
             b = self.ranks.button(i)
             b.setText(b.text().replace(self.SUGGESTED, "") + (self.SUGGESTED if judged and i == suggest else ""))
-        out = ["<b>Means</b> suit values whose differences add up (temperature, pH, % viability, body weight "
-               "changes). <b>Fold changes</b> suit values where effects multiply: a treatment doubles a "
-               "concentration or an activity rather than adding a fixed amount; then the SD grows with the "
-               "mean, and the log scale makes the spreads similar and compares ratios of geometric means. "
-               "<b>Ranks</b> make the fewest assumptions but have little power with small groups (a log scale "
-               "changes nothing for them)."]
+        out = ["<b>Means</b> (mean ± SD on the graph, Welch's tests) are the usual choice and fit most data, "
+               "including values whose SD grows with the mean: Welch's tests allow unequal SDs. Results are "
+               "differences in the unit of the measurement.",
+               "<b>Fold changes</b> when the question is \u201cby how many fold?\u201d: induction relative to a "
+               "control (reporter assays, expression), concentrations or titers over several orders of "
+               "magnitude, or when you report the result as \u201c3.2-fold (95 % CI 2.1–4.8)\u201d. The tests "
+               "then compare logarithms; results are ratios of geometric means (1 = no change). Decide it "
+               "from the question before you look at the p-values. Values must be above 0.",
+               "<b>Ranks</b> make the fewest assumptions but have little power with small groups."]
         if not self.fams:
             out.append("Draw a bar, box, violin or scatter dot graph with statistics on to see what ExPlot finds "
                        "in your data.")
@@ -653,17 +659,16 @@ class TestWizard(QDialog):
             facts = [f"Your data: {lo}–{hi} {what} per group." if lo != hi else f"Your data: {lo} {what} per group."]
             sp = self.spread
             if mult:
-                facts.append(f"{sp.describe()[0].upper() + sp.describe()[1:]}: the values look multiplicative, "
-                             "so fold changes suit them.")
+                facts.append(f"{sp.describe()[0].upper() + sp.describe()[1:]}. Means with Welch's tests are "
+                             "fine; if you report fold changes, compare them as fold changes.")
             elif sp is not None and sp.additive:
                 facts.append(f"The SD stays about the same while the means span {sp.span:.1f}-fold: differences "
                              "(means) suit them.")
             if not self.positive:
                 facts.append("Some values are 0 or below, so a log scale is not possible.")
             if skewed:
-                facts.append("Most groups look clearly skewed (mean and median far apart): "
-                             + ("fold changes or ranks suit them better." if self.positive else
-                                "ranks suit them better."))
+                facts.append("Most groups look clearly skewed (mean and median far apart): ranks suit them "
+                             "better" + (", or fold changes if effects multiply." if self.positive else "."))
             elif lo >= advice.SHAPE_N and not mult:
                 facts.append("The groups look roughly symmetric: means are a good choice.")
             elif not mult and (sp is None or not sp.additive):
@@ -700,15 +705,17 @@ class TestWizard(QDialog):
                            "of each group with the 1st of the others). If a column names them, choose it as "
                            "Replicate (Format › Data).")
         if not ranks and not a.get("log") and self._skewed():
-            out.append("Most groups look clearly skewed: rank-based tests or a log scale may suit them better.")
+            out.append("Most groups look clearly skewed: rank-based tests may suit them better.")
         sp = self.spread
         if a.get("log") and sp is not None and sp.additive:
             out.append(f"The SD does not grow with the mean (CV {sp.cv_low:.0f}–{sp.cv_high:.0f} %): on a log scale "
                        "the groups with low values get the larger spread. Use fold changes only if effects "
                        "multiply by nature.")
         if not a.get("log") and not ranks and sp is not None and sp.multiplicative:
-            out.append(f"In your data {sp.describe()}: tests of means on the original scale give the groups "
-                       "with high values most of the weight. Fold changes (log scale) suit such values.")
+            if a.get("two_way"):
+                out.append(f"In your data {sp.describe()}: the two-way ANOVA pools one variance for all cells. "
+                           "Separate tests per category, or fold changes (log scale) if you report fold "
+                           "changes, avoid that.")
         if a.get("two_way") and self._ratio(a.get("log"))[0] >= advice.SD_RATIO:
             out.append(f"The SDs differ {self._ratio(a.get('log'))[0]:.1f}-fold between the cells"
                        f"{' on the log scale' if a.get('log') else ''}: the two-way ANOVA pools them "

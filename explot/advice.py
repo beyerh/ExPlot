@@ -256,17 +256,20 @@ def hints(res, rerun=None, design=None):
                              "posthoc_type": st.PAIRED_POSTHOC, "grouped_analysis": st.GROUPED_SEPARATE_RAW},
                             "Use paired tests"))
 
-    # 1a. multiplicative values (SD grows with the mean): compare them on a log scale
+    # 1a. multiplicative values (SD grows with the mean): means stay the default (Welch allows unequal
+    # SDs); fold changes are pointed out as an option that depends on the question, not on the data
     sp = spread(res)
     means = (s["test_type"] not in (MANN_WHITNEY, WILCOXON)) if k == 2 and not two_way else \
         (two_way or s["anova_type"] not in st.NONPARAMETRIC_OMNIBUS)
-    log_fixes = False
+    log_helps = False       # a log scale would make the cells' SDs similar (matters for pooled variances)
     if sp is not None and not res.log_scale and means and sp.multiplicative:
-        log_fixes = sp.cv_high / sp.cv_low < SD_RATIO
-        out.append(Hint(sp.describe()[0].upper() + sp.describe()[1:] + ": the values look multiplicative, as "
-                        "concentrations, activities, expression levels and counts usually are. On a log scale "
-                        "their SDs become similar, and effects are fold changes (ratios) instead of "
-                        "differences.", "info", {"log_scale": True}, "Use a log scale"))
+        log_helps = sp.cv_high / sp.cv_low < SD_RATIO
+        out.append(Hint(sp.describe()[0].upper() + sp.describe()[1:] + ", as is usual for concentrations, "
+                        "activities, expression levels and counts. Means ± SD with Welch's tests are fine for "
+                        "this: they allow unequal SDs. Compare fold changes instead (Statistics › Scale: "
+                        "Compare on a log scale) if your question is \u201cby how many fold?\u201d, e.g. "
+                        "induction relative to a control, or values over several orders of magnitude. The "
+                        "results are then ratios of geometric means (1 = no change).", "info"))
     if sp is not None and res.log_scale and sp.additive:
         out.append(Hint(f"The SD does not grow with the mean (CV {sp.cv_low:.0f}–{sp.cv_high:.0f} %): on a log "
                         "scale the groups with low values get the larger spread. Keep the log scale only if "
@@ -278,7 +281,7 @@ def hints(res, rerun=None, design=None):
         out += _grouped_choice(res, s, rerun, two_way)
 
     # 2. unequal spread with a test that assumes equal variances
-    if two_way and not log_fixes and not any(h.action == {"grouped_analysis": st.GROUPED_SEPARATE_RAW}
+    if two_way and not any(h.action == {"grouped_analysis": st.GROUPED_SEPARATE_RAW}
                                             for h in out):
         cells = all_cells(res)
         ratio = cells.sd_ratio
@@ -290,9 +293,11 @@ def hints(res, rerun=None, design=None):
                             f"'{where}'): separate tests per category use each category's own variance instead "
                             "of a pooled one." + (" A category at the background level of the assay often has "
                                                   "the largest spread on a log scale; it can also be tested on "
-                                                  "its own." if res.log_scale else ""),
+                                                  "its own." if res.log_scale else "")
+                            + (" Because the SD grows with the mean, comparing fold changes (log scale) "
+                               "would also make the SDs similar." if log_helps else ""),
                             "warning", {"grouped_analysis": st.GROUPED_SEPARATE_RAW}, "Use separate tests"))
-    if not two_way and not paired and not log_fixes:
+    if not two_way and not paired:
         bad = [f for f in fams if f.sd_ratio >= SD_RATIO]
         if bad:
             f = max(bad, key=lambda f: f.sd_ratio)

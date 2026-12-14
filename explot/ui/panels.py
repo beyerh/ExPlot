@@ -135,8 +135,9 @@ class StatsPanel(QWidget):
         self.alpha = QDoubleSpinBox(minimum=0.001, maximum=0.2, singleStep=0.01, decimals=3, value=0.05)
         self.log = QCheckBox("Compare on a log scale (fold changes)")
         self.log.setToolTip("The tests compare the logarithms of the values, and differences become ratios "
-                            "(fold changes) of geometric means. Suits values whose SD grows with the mean: "
-                            "concentrations, enzyme or reporter activities, expression levels, counts, titers. "
+                            "(fold changes) of geometric means. Off by default: mean ± SD with Welch's tests suits "
+                            "most data. Turn it on when the question is \u201cby how many fold?\u201d (induction "
+                            "relative to a control, expression, titers over several orders of magnitude). "
                             "Needs values above 0. The graph keeps the original values. Rank tests give the "
                             "same result on either scale.")
         self._situation = None          # what the shown data needs (set_situation): None = everything applies

@@ -180,7 +180,7 @@ def test_wizard_starts_from_the_data():
     assert s["kind"] == "Scatter dot" and s["replicate"] == "Experiment" and s["anova_type"] == advice.RM_ANOVA
     skewed = long(A=rng.lognormal(0, 1.2, 30), B=rng.lognormal(0.5, 1.2, 30), C=rng.lognormal(1, 1.2, 30))
     d, s = wizard(skewed)
-    assert s["log_scale"] and s["anova_type"] == advice.WELCH_ANOVA     # positive and skewed: fold changes
+    assert not s["log_scale"] and s["anova_type"] == advice.KRUSKAL    # skewed: ranks; fold changes never preset
     d, s = wizard(skewed.assign(v=skewed["v"] - 2))                       # values below 0: no log scale
     assert not s["log_scale"] and s["anova_type"] == advice.KRUSKAL and not d.ranks.button(2).isEnabled()
     d, s = wizard(long(A=[1, 1.2, 0.9], B=[2.1, 2.5, 1.9]), test_type=advice.MANN_WHITNEY)
@@ -230,8 +230,10 @@ def test_multiplicative_values_suggest_a_log_scale():
     sp = advice.spread(res)
     assert sp.multiplicative and 0.6 < sp.slope < 1.4
     hs = advice.hints(res)
-    assert "Use a log scale" in buttons(hs)
-    assert "Use separate tests" not in buttons(hs)        # the log scale removes the unequal SDs
+    assert "Use a log scale" not in buttons(hs)            # pointed out, never switched on
+    assert any("by how many fold" in h.text for h in hs)
+    sep = [h for h in hs if h.button == "Use separate tests"]
+    assert sep and "fold changes (log scale)" in sep[0].text  # pooled variance: both ways out are named
     on = st.calculate_statistics(df, "c", "v", "g", {"grouped_analysis": st.GROUPED_TWO_WAY, "log_scale": True})
     assert not {"Use a log scale", "Use separate tests"} & set(buttons(advice.hints(on)))
     # constant SD over the same range: additive; a log scale is questioned
