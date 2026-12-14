@@ -350,12 +350,12 @@ def test_old_explot_project_keeps_its_statistics_and_order():
     from explot import legacy
     from explot.core import stats as core_stats
 
-    def project(groups, grouped=None, xs=("b", "a", "c")):
+    def project(groups, grouped=None, xs=("b", "a", "c"), **extra):
         rows = [(x, g, float(i)) for x in xs for g in groups for i in range(4)]
         d = {"plot_kind": "bar", "columns": {"x_axis": "c", "group": "g", "y_axis": ["v"]},
              "embedded_data": {"raw_dataframe": {k: {str(i): r[j] for i, r in enumerate(rows)}
                                                  for j, k in enumerate("cgv")}},
-             "statistics": {"use_stats": True, **({"grouped_analysis": grouped} if grouped else {})}}
+             "statistics": {"use_stats": True, **({"grouped_analysis": grouped} if grouped else {}), **extra}}
         with tempfile.TemporaryDirectory() as dd:
             p = os.path.join(dd, "old.explt")
             with open(p, "w") as f:
@@ -379,6 +379,9 @@ def test_old_explot_project_keeps_its_statistics_and_order():
     assert sh["graph"]["categories"]["x"]["order"] == ["5", "10", "20"]
     sh, _ = project(["x", "y"], holm, xs=("a", "b"))
     assert "categories" not in sh["graph"]          # already in order: nothing stored
+    sh, notes = project(["x", "y", "z"], posthoc_type="Bonferroni's test", ttest_type="Paired t-test")
+    assert "posthoc_type" not in sh["stats"] and any("not offered" in n for n in notes)
+    assert sh["stats"]["test_type"] == "Paired t-test"
 
 
 def test_old_explot_project_opens():

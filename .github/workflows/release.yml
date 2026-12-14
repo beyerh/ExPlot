@@ -62,47 +62,48 @@ jobs:
       - name: Run tests
         run: python .github/scripts/run_tests.py
 
+  # Both Mac apps are built one after the other on one runner: macOS runners are scarce, and a second
+  # macOS job could wait in the queue until it was cancelled (beta.6).
   macos:
     needs: [prep, test]
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64, x86_64]          # Apple silicon, and Intel (built under Rosetta)
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
       - name: Set app version
         run: sed -i '' 's/^__version__ = ".*"$/__version__ = "${{ needs.prep.outputs.pyversion }}"/' explot/__init__.py
       - name: Install python.org universal2 Python 3.12
         run: |
-          curl -fSL -o /tmp/python.pkg "https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg"
+          curl -fSL --retry 3 -o /tmp/python.pkg "https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg"
           sudo installer -pkg /tmp/python.pkg -target /
-      - name: Ensure Rosetta 2
-        if: matrix.arch == 'x86_64'
+      - name: Ensure Rosetta 2 (for the Intel app)
         run: arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
-      - name: Build
+      - name: Build, self-test and package both apps
         run: |
           set -e
           PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3
-          RUN="arch -${{ matrix.arch }}"
-          $RUN "$PY" -m venv .buildenv
-          $RUN .buildenv/bin/python -m pip install --upgrade pip
-          $RUN .buildenv/bin/python -m pip install -r requirements.txt pyinstaller certifi
-          $RUN .buildenv/bin/python -m PyInstaller --noconfirm --clean packaging/ExPlot.spec
-          lipo -archs dist/ExPlot.app/Contents/MacOS/ExPlot
-      - name: Self-test of the built app
-        run: QT_QPA_PLATFORM=offscreen arch -${{ matrix.arch }} dist/ExPlot.app/Contents/MacOS/ExPlot --self-test
-      - name: Disk image
-        run: |
-          set -e
-          name="ExPlot_v${{ needs.prep.outputs.version }}_macOS_${{ matrix.arch == 'arm64' && 'AppleSilicon' || 'Intel' }}.dmg"
-          mkdir dmg && cp -R dist/ExPlot.app dmg/ && ln -s /Applications dmg/Applications
-          hdiutil create -volname "ExPlot ${{ needs.prep.outputs.version }}" -srcfolder dmg -ov -format UDZO "$name"
-          ls -lh "$name"
+          for ARCH in arm64 x86_64; do
+            echo "::group::$ARCH"
+            RUN="arch -$ARCH"
+            rm -rf .buildenv build dist dmg
+            $RUN "$PY" -m venv .buildenv
+            $RUN .buildenv/bin/python -m pip install --upgrade pip
+            $RUN .buildenv/bin/python -m pip install -r requirements.txt pyinstaller certifi
+            $RUN .buildenv/bin/python -m PyInstaller --noconfirm --clean packaging/ExPlot.spec
+            lipo -archs dist/ExPlot.app/Contents/MacOS/ExPlot
+            QT_QPA_PLATFORM=offscreen $RUN dist/ExPlot.app/Contents/MacOS/ExPlot --self-test
+            label=$([ "$ARCH" = arm64 ] && echo AppleSilicon || echo Intel)
+            name="ExPlot_v${{ needs.prep.outputs.version }}_macOS_${label}.dmg"
+            mkdir dmg && cp -R dist/ExPlot.app dmg/ && ln -s /Applications dmg/Applications
+            hdiutil create -volname "ExPlot ${{ needs.prep.outputs.version }}" -srcfolder dmg -ov -format UDZO "$name"
+            ls -lh "$name"
+            echo "::endgroup::"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.arch }}
+          name: macos
           path: ExPlot_v*.dmg
+          if-no-files-found: error
 
   windows:
     needs: [prep, test]

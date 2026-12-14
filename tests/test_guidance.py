@@ -61,6 +61,35 @@ def test_methods_text_names_what_ran():
             assert c.test.split(" ")[0].lower() in text.lower() or "two-way" in text, (c.test, text)
 
 
+
+def test_publication_draft():
+    df = grouped(3, 1, n=6)
+    spec = PlotSpec(kind="Bar", x="c", y=["v"], group="", stats=True, error="SEM")
+    r = render(df, spec, Figure())
+    d = methods.draft(spec, r)
+    for part in ("STATISTICAL ANALYSIS", "SOFTWARE", "FIGURE LEGEND", "mean ± standard error of the mean",
+                 "n = 6 per group", "[independent experiments", "Welch's ANOVA, followed by Dunnett's T3",
+                 "**** P ≤ 0.0001", "* P ≤ 0.05", "without a bracket are not significant", "two-sided",
+                 "ExPlot", "statsmodels"):
+        assert part in d, (part, d)
+    assert d.count("n = 6") == 1, d
+    # replicates: n is named, and stars follow alpha and the ns setting
+    spec = PlotSpec(kind="Bar", x="c", y=["v"], group="", stats=True, replicate="rep", show_ns=True,
+                    stats_settings={"alpha_level": 0.01})
+    d = methods.draft(spec, render(grouped(2, 1, n=9), spec, Figure()))
+    assert "biological replicates ('rep')" in d and "[independent" not in d, d
+    assert "* P ≤ 0.05" not in d and "** P ≤ 0.01" in d and "ns, not significant" in d, d
+    # box plots and two-way ANOVA
+    spec = PlotSpec(kind="Box", x="c", y=["v"], group="g", stats=True,
+                    stats_settings={"grouped_analysis": st.GROUPED_TWO_WAY})
+    d = methods.draft(spec, render(grouped(3, 2), spec, Figure()))
+    assert "most extreme values within 1.5" in d and "two-way ANOVA" in d, d
+    assert d.count("anova_lm") == 1, d
+    # no statistics: still a legend, no stars
+    spec = PlotSpec(kind="Bar", x="c", y=["v"], group="", stats=False)
+    d = methods.draft(spec, render(grouped(2, 1), spec, Figure()))
+    assert "FIGURE LEGEND" in d and "P ≤" not in d, d
+
 def test_hints_change_the_analysis_and_stay_applied():
     datasets = [
         ("2 groups", grouped(2, 1), None),

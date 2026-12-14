@@ -199,7 +199,13 @@ def methods_lines(stats_result):
 
 def methods_sentence(stats_result):
     """'X was computed with ...; Y with ...' for a methods section."""
-    pairs = methods_pairs(stats_result)
+    pairs = []
+    for name, how in methods_pairs(stats_result):
+        if str(name).startswith("Two-way") and " – " in str(name):
+            name = str(name).split(" – ")[0]          # the main effects and interaction of one ANOVA
+        if any(n == name and h == how for n, h in pairs):
+            continue
+        pairs.append((name, how))
     if not pairs:
         return ""
     parts = [f"{t} {'was computed ' if i == 0 else ''}with {how}" for i, (t, how) in enumerate(pairs)]

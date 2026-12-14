@@ -1904,7 +1904,17 @@ class MainWindow(QMainWindow):
                                  level=fitting.parse_level(self.fit_panel.level.currentText()),
                                  summary=getattr(r.analysis, "summary", None),
                                  hints=advice.hints(r.stats, r.rerun, self._design(spec))
-                                 if r.stats is not None else ())
+                                 if r.stats is not None else (),
+                                 methods_text=self._methods_draft(spec, r))
+
+    def _methods_draft(self, spec, r):
+        from .. import methods
+        try:
+            return methods.draft(spec, r)
+        except Exception:         # noqa: BLE001  a draft must never stop the graph from showing
+            import traceback
+            traceback.print_exc()
+            return ""
 
     def _comparison_selected(self, index):
         if self.tabs.currentIndex() != 0:
@@ -2748,7 +2758,8 @@ class MainWindow(QMainWindow):
     def show_methods(self):
         from .. import methods
         from .help_dialogs import MethodsDialog
-        text = methods.methods(self.spec(), self.last_result) if self.df is not None else methods.citation()
+        text = ((self._methods_draft(self.spec(), self.last_result) if self.last_result is not None else "")
+                or methods.citation()) if self.df is not None else methods.citation()
         MethodsDialog(text, methods.versions(), self).exec()
 
     # ------------------------------------------------------------ updates

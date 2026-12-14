@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 
 from explot.core.stats import ci_label
 
-VIEWS = ["Summary", "Comparisons", "Descriptives", "Curve fit", "Full report"]
+VIEWS = ["Summary", "Comparisons", "Descriptives", "Curve fit", "Methods draft", "Full report"]
 RAW = Qt.UserRole + 10          # full-precision value of a cell (for sorting and copying)
 BADGE = Qt.UserRole + 11        # cell drawn as a significance badge
 
@@ -309,6 +309,7 @@ class ResultsView(QWidget):
         self.desc_table = Table()
         self.stack.addWidget(self.desc_table)
         self._build_fit()
+        self._build_methods()
         self.report = QPlainTextEdit(readOnly=True)
         mono = QFontDatabase.systemFont(QFontDatabase.FixedFont)
         mono.setPointSizeF(max(mono.pointSizeF() - 0.5, 9))
@@ -401,6 +402,19 @@ class ResultsView(QWidget):
         self.stack.addWidget(page)
 
     # ---------------------------------------------------------------- views
+    def _build_methods(self):
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(0, 4, 0, 0)
+        v.setSpacing(6)
+        v.addWidget(_label("A draft for your paper: the statistics paragraph of the methods section and a figure "
+                           "legend, written from this graph and its analysis. Fill in the [brackets] and check it "
+                           "against your experiment; edits here are kept until the graph changes.", "muted"))
+        self.methods_edit = QPlainTextEdit()
+        self.methods_edit.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        v.addWidget(self.methods_edit, 1)
+        self.stack.addWidget(page)
+
     def view(self):
         return VIEWS[self.stack.currentIndex()]
 
@@ -427,18 +441,25 @@ class ResultsView(QWidget):
             return bool(s is not None and s.descriptives)
         if name == "Curve fit":
             return self.fit is not None
+        if name == "Methods draft":
+            return bool(self.methods_text)
         return bool(self.texts["stats"] or self.texts["fit"])
 
     WHY = {"Comparisons": "No pairwise comparisons for this graph.",
            "Descriptives": "No descriptive statistics for this graph type.",
-           "Curve fit": "Switch on Format › Curve fit for an XY graph."}
+           "Curve fit": "Switch on Format › Curve fit for an XY graph.",
+           "Methods draft": "Draw a graph to get a methods text and figure legend for it."}
 
     # ---------------------------------------------------------------- content
     def set_results(self, stats=None, stats_text="", fit=None, fit_text="", notes=(), message="", level=0.95,
-                    summary=None, hints=()):
+                    summary=None, hints=(), methods_text=""):
         """stats: core.stats.StatsResult or None; stats_text: its text report (or the report of a graph
         type without tables, or ``message``); fit: curvefit.FitReport or None; notes: data processing."""
         self.stats, self.fit = stats, fit
+        self.methods_text = methods_text or ""
+        if self.methods_text != getattr(self, "_methods_shown", None):     # keep the user's edits otherwise
+            self.methods_edit.setPlainText(self.methods_text)
+            self._methods_shown = self.methods_text
         self.summary = summary if stats is None else None
         self.hints = list(hints) if stats is not None else []
         if self.hints:
@@ -834,6 +855,8 @@ class ResultsView(QWidget):
             return self.texts["stats"]
         if v == "Comparisons":
             return self.cmp_table.tsv()
+        if v == "Methods draft":
+            return self.methods_edit.toPlainText()
         if v == "Descriptives":
             return self.desc_table.tsv()
         if v == "Curve fit":

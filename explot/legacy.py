@@ -259,12 +259,19 @@ def load(path):
 
     st = s.get("statistics", {})
     stats = {"enabled": bool(st.get("use_stats")), "show_ns": True}
-    for old, new in (("ttest_type", "test_type"), ("anova_type", "anova_type"), ("posthoc_type", "posthoc_type"),
-                     ("grouped_analysis", "grouped_analysis")):
-        if st.get(old):
+    from .core import stats as core_stats
+    current = {"test_type": core_stats.TTEST_OPTIONS, "anova_type": core_stats.ANOVA_OPTIONS,
+               "posthoc_type": core_stats.POSTHOC_OPTIONS}
+    for old, new in (("ttest_type", "test_type"), ("anova_type", "anova_type"), ("posthoc_type", "posthoc_type")):
+        if not st.get(old):
+            continue
+        if st[old] in current[new]:
             stats[new] = st[old]
+        else:       # only analyses this version offers: an option it no longer has falls back to the default
+            notes.append(f"Statistics: '{st[old]}' is not offered any more; the default "
+                         f"'{core_stats.DEFAULT_SETTINGS.get(new, '')}' is used (Format › Statistics).")
     stats["grouped_analysis"] = _grouped_analysis(st.get("grouped_analysis"), df, columns, notes)
-    if st.get("ttest_alternative"):
+    if st.get("ttest_alternative") in ("two-sided", "less", "greater"):
         stats["alternative"] = st["ttest_alternative"]
     if _num(st.get("alpha_level")):
         stats["alpha_level"] = _num(st.get("alpha_level"))
