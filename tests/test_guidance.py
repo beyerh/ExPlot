@@ -67,7 +67,7 @@ def test_publication_draft():
     spec = PlotSpec(kind="Bar", x="c", y=["v"], group="", stats=True, error="SEM")
     r = render(df, spec, Figure())
     d = methods.draft(spec, r)
-    for part in ("STATISTICAL ANALYSIS", "SOFTWARE", "FIGURE LEGEND", "mean ± standard error of the mean",
+    for part in ("STATISTICAL ANALYSIS", "SOFTWARE", "WHAT THE GRAPH SHOWS", "mean ± standard error of the mean",
                  "n = 6 per group", "[independent experiments", "Welch's ANOVA, followed by Dunnett's T3",
                  "**** P ≤ 0.0001", "* P ≤ 0.05", "without a bracket are not significant", "two-sided",
                  "ExPlot", "statsmodels"):
@@ -88,7 +88,7 @@ def test_publication_draft():
     # no statistics: still a legend, no stars
     spec = PlotSpec(kind="Bar", x="c", y=["v"], group="", stats=False)
     d = methods.draft(spec, render(grouped(2, 1), spec, Figure()))
-    assert "FIGURE LEGEND" in d and "P ≤" not in d, d
+    assert "WHAT THE GRAPH SHOWS" in d and "P ≤" not in d, d
 
 def test_hints_change_the_analysis_and_stay_applied():
     datasets = [

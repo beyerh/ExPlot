@@ -199,13 +199,13 @@ def _stars(stres):
 
 
 def draft(spec, result):
-    """A draft for a publication: the statistics paragraph of the methods section and a figure legend, with
+    """A summary of the methods: the statistical analysis, the software and what the graph shows, with
     [placeholders] for what only the author knows. Plain text."""
     if result is None:
         return ""
     stres = getattr(result, "stats", None)
     ok = stres is not None and not stres.error and (stres.comparisons or stres.omnibus)
-    out = ["STATISTICAL ANALYSIS (methods section)", ""]
+    out = ["STATISTICAL ANALYSIS", ""]
     stat = _statistics(spec, result)
     stat = _statistics(spec, result, software=False)
     para = []
@@ -224,8 +224,8 @@ def draft(spec, result):
         if methods_sentence(stres):
             soft.append(methods_sentence(stres))
     out += ["", "SOFTWARE", "", " ".join(soft)]
-    out += ["", "FIGURE LEGEND", ""]
-    leg = ["[Title of the figure.]"] + _shown(spec, result, n=False)
+    out += ["", "WHAT THE GRAPH SHOWS", ""]
+    leg = _shown(spec, result, n=False)
     if stres is not None and stres.descriptives:
         n = _n_per_group(stres)
         if n:
@@ -249,7 +249,7 @@ def draft(spec, result):
         if stres.log_scale:
             leg.append("Tests compared the logarithms of the values (fold changes).")
     out.append(" ".join(leg))
-    out += ["", "Check this draft against your experiment before use: ExPlot knows the data and the analysis, "
+    out += ["", "Check this summary against your experiment: ExPlot knows the data and the analysis, "
                 "not what a value is or how the samples were obtained."]
     return "\n".join(out)
 

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 
 from explot.core.stats import ci_label
 
-VIEWS = ["Summary", "Comparisons", "Descriptives", "Curve fit", "Methods draft", "Full report"]
+VIEWS = ["Summary", "Comparisons", "Descriptives", "Curve fit", "Methods", "Full report"]
 RAW = Qt.UserRole + 10          # full-precision value of a cell (for sorting and copying)
 BADGE = Qt.UserRole + 11        # cell drawn as a significance badge
 
@@ -407,9 +407,9 @@ class ResultsView(QWidget):
         v = QVBoxLayout(page)
         v.setContentsMargins(0, 4, 0, 0)
         v.setSpacing(6)
-        v.addWidget(_label("A draft for your paper: the statistics paragraph of the methods section and a figure "
-                           "legend, written from this graph and its analysis. Fill in the [brackets] and check it "
-                           "against your experiment; edits here are kept until the graph changes.", "muted"))
+        v.addWidget(_label("A summary of how this graph was made and analysed: what it shows, the tests and "
+                           "corrections, the significance levels and the software. Fill in the [brackets]; edits "
+                           "here are kept until the graph changes.", "muted"))
         self.methods_edit = QPlainTextEdit()
         self.methods_edit.setLineWrapMode(QPlainTextEdit.WidgetWidth)
         v.addWidget(self.methods_edit, 1)
@@ -441,14 +441,14 @@ class ResultsView(QWidget):
             return bool(s is not None and s.descriptives)
         if name == "Curve fit":
             return self.fit is not None
-        if name == "Methods draft":
+        if name == "Methods":
             return bool(self.methods_text)
         return bool(self.texts["stats"] or self.texts["fit"])
 
     WHY = {"Comparisons": "No pairwise comparisons for this graph.",
            "Descriptives": "No descriptive statistics for this graph type.",
            "Curve fit": "Switch on Format › Curve fit for an XY graph.",
-           "Methods draft": "Draw a graph to get a methods text and figure legend for it."}
+           "Methods": "Draw a graph to get a summary of its methods."}
 
     # ---------------------------------------------------------------- content
     def set_results(self, stats=None, stats_text="", fit=None, fit_text="", notes=(), message="", level=0.95,
@@ -855,7 +855,7 @@ class ResultsView(QWidget):
             return self.texts["stats"]
         if v == "Comparisons":
             return self.cmp_table.tsv()
-        if v == "Methods draft":
+        if v == "Methods":
             return self.methods_edit.toPlainText()
         if v == "Descriptives":
             return self.desc_table.tsv()
