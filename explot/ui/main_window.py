@@ -43,6 +43,14 @@ from .theme import apply_theme
 
 APP_NAME = "ExPlot"
 SAMPLE = Path(__file__).resolve().parents[2] / "sample_data" / "example_data.xlsx"
+
+
+def in_examples(path):
+    """True for a file in ExPlot's example data folder (part of the app: never written to)."""
+    try:
+        return Path(path).resolve().parent == SAMPLE.resolve().parent
+    except (OSError, TypeError, ValueError):
+        return False
 DATA_FILTER = ("Data or project (*.xlsx *.xls *.csv *.tsv *.txt *.explot *.explt);;Projects (*.explot);;"
                "ExPlot 0.8 projects (*.explt);;"
                "Data files (*.xlsx *.xls *.csv *.tsv *.txt);;All files (*)")
@@ -676,7 +684,7 @@ class MainWindow(QMainWindow):
 
     # --------------------------------------------------------------- data
     def open_dialog(self):
-        start = os.path.dirname(self.file_path) if self.file_path else str(Path.home())
+        start = self._start_dir()
         path, _ = QFileDialog.getOpenFileName(self, "Open data file", start, DATA_FILTER)
         if path:
             self.open_path(path)
@@ -791,7 +799,7 @@ class MainWindow(QMainWindow):
 
     def add_data_dialog(self):
         """File › Add data from file…: sheets of another Excel or text file join the open project."""
-        start = os.path.dirname(self.file_path) if self.file_path else str(Path.home())
+        start = self._start_dir()
         path, _ = QFileDialog.getOpenFileName(self, "Add data from file", start,
                                               "Data files (*.xlsx *.xls *.csv *.tsv *.txt)")
         if path:
@@ -834,7 +842,7 @@ class MainWindow(QMainWindow):
         if not self.book or self.current_sheet not in self.book:
             QMessageBox.information(self, "Replace data", "Open a project or data sheet first.")
             return
-        start = os.path.dirname(self.file_path) if self.file_path else str(Path.home())
+        start = self._start_dir()
         path, _ = QFileDialog.getOpenFileName(self, f"Replace the data of '{self.current_sheet}'", start,
                                               "Data files (*.xlsx *.xls *.csv *.tsv *.txt)")
         if path:
@@ -2072,19 +2080,34 @@ class MainWindow(QMainWindow):
             self._loading = False
         self._update_visibility()
 
+    def _start_dir(self):
+        """Folder for file dialogs: the open file's folder, but never ExPlot's example data folder."""
+        if self.file_path and not in_examples(self.file_path):
+            return os.path.dirname(self.file_path)
+        docs = Path.home() / "Documents"
+        return str(docs if docs.is_dir() else Path.home())
+
     def save_project(self, ask=False):
         """Save the project; True when it was saved."""
         if self.df is None:
             return False
         self.leave_draft()                # the preview on screen is saved with the project
         path = self.project_path
-        if ask or not path:
-            base = Path(self.file_path).with_suffix(project.SUFFIX) if self.file_path else Path.home() / "graph.explot"
-            path, _ = QFileDialog.getSaveFileName(self, "Save project", str(base), "ExPlot project (*.explot)")
+        if path and in_examples(path):
+            path = None
+        while ask or not path:
+            name = Path(self.file_path).with_suffix(project.SUFFIX).name if self.file_path else "graph.explot"
+            path, _ = QFileDialog.getSaveFileName(self, "Save project", str(Path(self._start_dir()) / name),
+                                                  "ExPlot project (*.explot)")
             if not path:
                 return False
             if not path.lower().endswith(project.SUFFIX):
                 path += project.SUFFIX
+            if not in_examples(path):
+                break
+            QMessageBox.information(self, "Save project", "This is ExPlot's folder of example data: choose "
+                                    "another folder, e.g. Documents. The example data stay as they are.")
+            path, ask = None, True
         self._store_current()
         try:
             source = os.path.basename(self.file_path) if self.file_path and self.file_path != path else ""

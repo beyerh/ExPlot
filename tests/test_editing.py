@@ -469,6 +469,89 @@ def test_every_statistics_setting_reaches_the_calculation():
         _close(w)
 
 
+def test_partly_formatted_names_and_example_folder_protected():
+    from unittest import mock
+    from explot.labels import html as label_html
+    from explot.ui import main_window as mw
+    from explot.ui import label_editor
+    w = _window()
+    lst = w.data_panel.x_order if hasattr(w, "data_panel") else None
+    lst = lst or next(o for o in w.findChildren(type(w.graph_panel.x_order)) if o.count())
+    it = lst.item(0)
+    with mock.patch.object(label_editor.LabelEditor, "exec", return_value=True), \
+            mock.patch.object(label_editor.LabelEditor, "text", return_value="$\\mathit{At}$Phy"):
+        lst.itemDoubleClicked.emit(it)                     # double-click opens the editor
+    assert it.text() == "$\\mathit{At}$Phy"
+    assert lst.state()["rename"][it.data(Qt.UserRole)] == "$\\mathit{At}$Phy"
+    assert label_html(it.text()) == "<i>At</i>Phy"
+    lst.grab()                                              # the delegate draws the formatted name
+    _close(w)
+    # the example data folder is part of the app: Save never writes there
+    w = MainWindow()
+    w.load_file(str(SAMPLE))
+    _settle(w)
+    assert mw.in_examples(SAMPLE) and not mw.in_examples(Path.home() / "x.explot")
+    assert not mw.in_examples(w._start_dir())
+    with tempfile.TemporaryDirectory() as d:
+        target = os.path.join(d, "mine.explot")
+        answers = iter([(str(SAMPLE.with_suffix(".explot")), ""), (target, "")])
+        with mock.patch.object(mw.QFileDialog, "getSaveFileName", side_effect=lambda *a, **k: next(answers)), \
+                mock.patch.object(mw.QMessageBox, "information") as info:
+            assert w.save_project()
+        assert info.called and os.path.exists(target) and not SAMPLE.with_suffix(".explot").exists()
+        _close(w)
+
+
+def test_point_symbols_and_folded_second_axis():
+    import matplotlib.pyplot as plt
+    import pandas as pd
+    from explot.plotting import POINT_MARKERS, XY_MARKERS, Y2_MARKERS, PlotSpec, render
+    assert len(POINT_MARKERS) >= 10 and set(POINT_MARKERS) <= set(XY_MARKERS) and set(POINT_MARKERS) <= set(Y2_MARKERS)
+    df = pd.DataFrame({"x": [1, 2, 3, 1, 2, 3], "g": list("aaabbb"), "v": [1, 2, 3, 2, 3, 4.0]})
+    for name, code in POINT_MARKERS.items():
+        fig = plt.figure()
+        render(df, PlotSpec(kind="XY", x="x", y=["v"], group="g", xy_markers=name), fig)
+        assert all(ln.get_marker() == code for ln in fig.axes[0].lines if ln.get_marker() not in ("None", "", "_"))
+        plt.close(fig)
+    w = _window("x\ta\tb\n1\t1\t10\n2\t2\t20\n3\t3\t30\n")
+    gp = w.graph_panel
+    gp.kind.setCurrentText("XY two Y axes")
+    app.processEvents()
+    assert gp.y2_box.isEnabled() and not gp.y2_box.isChecked()        # rarely used: folded
+    gp.y2_box.setChecked(True)
+    gp.kind.setCurrentText("Bar")
+    app.processEvents()
+    assert not gp.y2_box.isEnabled() and not gp.y2_box.isChecked()    # greyed: folded away
+    gp.kind.setCurrentText("XY two Y axes")
+    app.processEvents()
+    assert gp.y2_box.isChecked()                                      # as the user left it
+    _close(w)
+
+
+def test_sizes_in_cm_or_inches():
+    from explot.ui import lengths
+    w = _window()
+    gp = w.graph_panel
+    try:
+        lengths.set_unit("in", remember=False)
+        assert gp.width.text() == "1.50 in" and gp.size_unit.currentText() == "in"
+        assert "cm" in gp.size_inch.text()                  # the other unit beside it
+        gp.width.lineEdit().setText("2 in")
+        gp.width.interpretText()
+        assert abs(gp.width.value() - 5.08) < 1e-6          # stored in cm
+        assert abs(gp.state()["width"] - 5.08) < 1e-6
+        gp.width.stepBy(1)
+        assert gp.width.text() == "2.05 in"
+        gp.height.lineEdit().setText("1,25")               # decimal comma
+        gp.height.interpretText()
+        assert abs(gp.height.value() - 3.175) < 1e-6
+        lengths.set_unit("cm", remember=False)
+        assert gp.width.text() == "5.21 cm" and gp.size_unit.currentText() == "cm"
+    finally:
+        lengths.set_unit("cm", remember=False)
+        _close(w)
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

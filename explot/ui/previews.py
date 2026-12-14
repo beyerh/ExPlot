@@ -33,14 +33,20 @@ def _shape(p, kind, cx, cy, r, fill, edge=None):
     if kind == "o":
         p.drawEllipse(QPointF(cx, cy), r, r)
         return
-    pts = {"s": [(-1, -1), (1, -1), (1, 1), (-1, 1)],
-           "^": [(0, -1.15), (1.1, 0.85), (-1.1, 0.85)],
-           "v": [(0, 1.15), (1.1, -0.85), (-1.1, -0.85)],
-           "D": [(0, -1.3), (1.0, 0), (0, 1.3), (-1.0, 0)]}[kind]
+    if kind == "s":
+        pts = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+    else:                                   # matplotlib's own outline of the symbol
+        from matplotlib.markers import MarkerStyle
+        m = MarkerStyle(kind)
+        path = m.get_path().transformed(m.get_transform())
+        verts = path.vertices
+        span = max(1e-9, float(abs(verts).max()))
+        size = {"*": 1.35, "P": 1.15, "X": 1.15, "h": 1.1, "p": 1.1}.get(kind, 1.2)
+        pts = [(x / span * size, -y / span * size) for x, y in verts]
     p.drawPolygon(QPolygonF([QPointF(cx + a * r, cy + b * r) for a, b in pts]))
 
 
-MARKER = {"Circles": "o", "Squares": "s", "Triangles": "^", "Diamonds": "D"}
+from ..plotting import POINT_MARKERS as MARKER  # noqa: E402
 
 
 def marker(name, hollow=False):

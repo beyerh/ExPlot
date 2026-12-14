@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from .. import layout as L
 from .. import plotting
+from .lengths import LengthBox, unit_combo
 from .panels import combo, font_combo, form_box, muted
 
 
@@ -55,8 +56,7 @@ def size_dialog(parent, title, w=5.0, h=4.0, note=""):
     dlg = QDialog(parent)
     dlg.setWindowTitle(title)
     form = QFormLayout(dlg)
-    ws = QDoubleSpinBox(minimum=0.5, maximum=40, singleStep=0.5, decimals=2, value=w, suffix=" cm")
-    hs = QDoubleSpinBox(minimum=0.5, maximum=40, singleStep=0.5, decimals=2, value=h, suffix=" cm")
+    ws, hs = LengthBox(0.5, 40, w, 0.5), LengthBox(0.5, 40, h, 0.5)
     form.addRow("Width", ws)
     form.addRow("Height", hs)
     if note:
@@ -96,16 +96,16 @@ class FigurePage(QWidget):
 
         box, form = form_box("Page")
         self.width_preset = combo(["Custom"] + list(L.WIDTHS))
-        self.width = QDoubleSpinBox(minimum=4, maximum=50, singleStep=0.5, value=17.8, suffix=" cm")
+        self.width = LengthBox(4, 50, 17.8, 0.5)
         self.columns = QSpinBox(minimum=1, maximum=6, value=2)
-        self.gap = QDoubleSpinBox(minimum=0, maximum=3, singleStep=0.1, value=0.3, suffix=" cm")
-        self.gap_v = QDoubleSpinBox(minimum=0, maximum=3, singleStep=0.1, value=0.3, suffix=" cm")
+        self.gap = LengthBox(0, 3, 0.3)
+        self.gap_v = LengthBox(0, 3, 0.3)
         self.gap.setToolTip("Space between the columns")
         self.gap_v.setToolTip("Space between the rows")
         self.same_size = QCheckBox("Same plot size for all")
         self.same_size.setToolTip("Give every graph the same plot area (the axes), so the panels line up exactly.")
-        self.plot_w = QDoubleSpinBox(minimum=1, maximum=30, singleStep=0.25, decimals=2, value=3.81, suffix=" cm")
-        self.plot_h = QDoubleSpinBox(minimum=1, maximum=30, singleStep=0.25, decimals=2, value=3.81, suffix=" cm")
+        self.plot_w = LengthBox(1, 30, 3.81, 0.25)
+        self.plot_h = LengthBox(1, 30, 3.81, 0.25)
         self.line_width = QDoubleSpinBox(minimum=0, maximum=3, singleStep=0.25, value=0, suffix=" pt",
                                          specialValueText="as each graph")
         self.line_width.setToolTip("One line width for axes, bars and error bars of every panel.")
@@ -115,7 +115,11 @@ class FigurePage(QWidget):
         self.letter_size = QDoubleSpinBox(minimum=6, maximum=24, singleStep=1, value=12, suffix=" pt")
         self.letter_bold = QCheckBox("Bold letters", checked=False)
         form.addRow("Fit within", self.width_preset)
-        form.addRow("", self.width)
+        wrow = QHBoxLayout()
+        wrow.addWidget(self.width)
+        wrow.addWidget(unit_combo())
+        wrow.addStretch(1)
+        form.addRow("", wrow)
         form.addRow("Columns", self.columns)
         sp = QHBoxLayout()
         for w, t in ((self.gap, "↔"), (self.gap_v, "↕")):

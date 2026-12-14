@@ -4,9 +4,9 @@ import itertools
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
-    QSpinBox, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QStyledItemDelegate,
+    QTableWidget, QTableWidgetItem, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .. import curvefit
@@ -911,8 +911,8 @@ class GraphPanel(QWidget):
         self.cat_box, form = form_box("Categories")
         self.x_order = OrderList()
         self.group_order = OrderList()
-        form.addRow(muted("Drag to reorder, untick to hide, double-click to rename, right-click to format one "
-                          "name (italic, sub- and superscript)."))
+        form.addRow(muted("Drag to reorder, untick to hide. Double-click a name (or Aa) to rename it or format "
+                          "part of it, e.g. italic <i>At</i>Phy. I and B: all names italic or bold."))
         def with_sort(lst):
             row = QHBoxLayout()
             row.addWidget(lst, 1)
@@ -933,6 +933,7 @@ class GraphPanel(QWidget):
             fonts = QHBoxLayout()
             fonts.addWidget(lst.italic)
             fonts.addWidget(lst.bold)
+            fonts.addWidget(lst.fmt)
             tools.addLayout(fonts)
             tools.addStretch(1)
             row.addLayout(tools)
@@ -1095,7 +1096,7 @@ class GraphPanel(QWidget):
         self.break_form = form
         lay.addWidget(self.break_box)
 
-        self.y2_box, form = form_box("Second Y axis (right)")
+        self.y2_box, form = form_box("Second Y axis (right)", collapsed=True)
         self.y2_list = QListWidget()
         self.y2_list.setMaximumHeight(96)
         self.y2_list.setToolTip("Tick the series drawn on the right axis (none ticked: the last one).")
@@ -1320,6 +1321,7 @@ class GraphPanel(QWidget):
 
         from . import previews as pv
         pv.decorate(self.point_marker, pv.marker)
+        pv.decorate(self.y2_marker, pv.marker)
         pv.decorate(self.xy_markers, lambda n: pv.marker(n, self.xy_hollow.isChecked()))
         self.xy_hollow.toggled.connect(
             lambda on: pv.decorate(self.xy_markers, lambda n: pv.marker(n, on)))
@@ -1336,23 +1338,29 @@ class GraphPanel(QWidget):
         self.font = font_combo()
         self.font_size = QDoubleSpinBox(minimum=5, maximum=24, singleStep=0.5, value=10, suffix=" pt")
         self.size_preset = combo(["Custom"] + list(P.SIZE_PRESETS))
-        self.width = QDoubleSpinBox(minimum=1, maximum=30, singleStep=0.1, value=P.DEFAULT_SIZE_CM, suffix=" cm")
-        self.height = QDoubleSpinBox(minimum=1, maximum=30, singleStep=0.1, value=P.DEFAULT_SIZE_CM, suffix=" cm")
+        from . import lengths
+        self.width = lengths.LengthBox(1, 30, P.DEFAULT_SIZE_CM)
+        self.height = lengths.LengthBox(1, 30, P.DEFAULT_SIZE_CM)
         self.size_preset.setCurrentIndex(1)
         size = QHBoxLayout()
         size.addWidget(self.width)
         size.addWidget(QLabel("×"))
         size.addWidget(self.height)
+        self.size_unit = lengths.unit_combo()
+        size.addWidget(self.size_unit)
         self.size_inch = QLabel()
-        self.size_inch.setToolTip("The same size in inches (ExPlot 0.8 used 1.5 × 1.5 in).")
+        self.size_inch.setToolTip("The same size in the other unit (ExPlot 0.8 used 1.5 × 1.5 in).")
         size.addWidget(self.size_inch)
         size.addStretch(1)
 
-        def show_inch(*_):
-            self.size_inch.setText(f"= {self.width.value() / 2.54:.2f} × {self.height.value() / 2.54:.2f} in")
+        def show_other(*_):
+            w, h = self.width.value(), self.height.value()
+            self.size_inch.setText(f"= {w:.2f} × {h:.2f} cm" if lengths.unit() == "in" else
+                                   f"= {w / 2.54:.2f} × {h / 2.54:.2f} in")
         for w in (self.width, self.height):
-            w.valueChanged.connect(show_inch)
-        show_inch()
+            w.valueChanged.connect(show_other)
+        lengths.on_change(self.size_inch, show_other)
+        show_other()
         form.addRow("Font", self.font)
         form.addRow("Font size", self.font_size)
         self.star_scale = QSpinBox(minimum=50, maximum=200, singleStep=10, value=120, suffix=" %")
@@ -1453,6 +1461,14 @@ class GraphPanel(QWidget):
                 if w.property("ownTitle") is None:
                     w.setProperty("ownTitle", w.title())
                 w.setTitle(w.property("ownTitle") + ("" if ok else "  (not for this graph type)"))
+                # a greyed header cannot be clicked: fold the section away, and open it again as the
+                # user left it once it applies
+                if not ok and w.property("openBefore") is None:
+                    w.setProperty("openBefore", w.isChecked())
+                    w.setChecked(False)
+                elif ok and w.property("openBefore") is not None:
+                    w.setChecked(bool(w.property("openBefore")))
+                    w.setProperty("openBefore", None)
 
     def _avail(self, form, row, ok, why):
         """Show a form row, greyed out with the reason when it does not apply to this graph type."""
@@ -1915,15 +1931,50 @@ class MarksButton(QPushButton):
         self.changed.emit()
 
 
+class _NameDelegate(QStyledItemDelegate):
+    """Draws a name with its formatting (italic part, sub- and superscripts) instead of the $...$ code,
+    and in italic / bold when the whole list is."""
+
+    def paint(self, painter, option, index):
+        from PySide6.QtGui import QTextDocument
+        from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
+        from ..labels import html
+        lst = self.parent()
+        text = index.data(Qt.DisplayRole) or ""
+        o = QStyleOptionViewItem(option)
+        self.initStyleOption(o, index)
+        o.font.setItalic(lst.italic.isChecked())
+        o.font.setBold(lst.bold.isChecked())
+        if "$" not in text:
+            return super().paint(painter, o, index)
+        o.text = ""
+        style = o.widget.style() if o.widget else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, o, painter, o.widget)
+        r = style.subElementRect(QStyle.SE_ItemViewItemText, o, o.widget)
+        doc = QTextDocument()
+        doc.setDocumentMargin(0)
+        doc.setDefaultFont(o.font)
+        from PySide6.QtGui import QPalette
+        role = QPalette.HighlightedText if o.state & QStyle.State_Selected else QPalette.Text
+        doc.setHtml(f'<span style="color:{o.palette.color(role).name()}">{html(text)}</span>')
+        painter.save()
+        painter.setClipRect(r)
+        painter.translate(r.left() + 2, r.top() + (r.height() - doc.size().height()) / 2)
+        doc.drawContents(painter)
+        painter.restore()
+
+
 class OrderList(QListWidget):
-    """Categories of one column: drag to reorder, untick to hide, double-click to rename."""
+    """Categories of one column: drag to reorder, untick to hide, double-click to rename and format."""
     changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setDragDropMode(QListWidget.InternalMove)
         self.setDefaultDropAction(Qt.MoveAction)
-        self.setEditTriggers(QListWidget.DoubleClicked | QListWidget.EditKeyPressed)
+        self.setEditTriggers(QListWidget.EditKeyPressed)          # double-click opens the editor
+        self.itemDoubleClicked.connect(self.format_item)
+        self.setItemDelegate(_NameDelegate(self))
         self.setMaximumHeight(130)
         self._cfg = {}
         self._filling = False
@@ -1932,11 +1983,17 @@ class OrderList(QListWidget):
         self.italic, self.bold = QToolButton(text="I", checkable=True), QToolButton(text="B", checkable=True)
         for b, tip, prop in ((self.italic, "Italic names (e.g. genes, species)", "setItalic"),
                              (self.bold, "Bold names", "setBold")):
-            b.setToolTip(tip + " on the axis or in the legend. Right-click a name for its own formatting.")
+            b.setToolTip(tip + " on the axis or in the legend. Aa or double-click formats one name, or part of it.")
             f = b.font()
             getattr(f, prop)(True)
             b.setFont(f)
             b.toggled.connect(lambda *_: self._emit())
+            b.toggled.connect(lambda *_: self.viewport().update())
+        self.fmt = QToolButton(text="Aa")
+        self.fmt.setToolTip("Rename or format the selected name, also part of it: select the letters, then "
+                            "italic, bold, superscript… (e.g. italic At in AtPhy). Double-click a name does "
+                            "the same.")
+        self.fmt.clicked.connect(lambda: self.format_item(self.currentItem() or self.item(0)))
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._menu)
 
@@ -1946,12 +2003,14 @@ class OrderList(QListWidget):
             return
         from PySide6.QtWidgets import QMenu
         m = QMenu(self)
-        m.addAction("Format name…", lambda: self.format_item(it))
-        m.addAction("Rename", lambda: self.editItem(it))
+        m.addAction("Rename or format…", lambda: self.format_item(it))
+        m.addAction("Original name", lambda: it.setText(it.data(Qt.UserRole)))
         m.exec(self.mapToGlobal(pos))
 
     def format_item(self, it):
         """Italic, bold, sub- and superscript or Greek letters in one name (the label editor)."""
+        if it is None:
+            return
         from .label_editor import LabelEditor
         dlg = LabelEditor(it.text(), title=f"name of '{it.data(Qt.UserRole)}'", parent=self)
         if dlg.exec():

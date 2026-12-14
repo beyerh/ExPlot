@@ -49,14 +49,15 @@ BREAK_MARKS = ["Connected", "Diagonal", "None"]
 CAP_SIZES = {"Default": 0.5, "Narrow": 0.2, "Wide": 0.7, "Wider": 1.0, "None": 0.0}
 OUTLINES = ["None", "Black", "Grey", "Group colour"]    # no white: the bar width sets the gaps
 POINT_COLOURS = ["Black", "Group colour", "Grey", "White", "Custom"]
-POINT_MARKERS = {"Circles": "o", "Squares": "s", "Triangles": "^", "Diamonds": "D"}
+POINT_MARKERS = {"Circles": "o", "Squares": "s", "Triangles": "^", "Diamonds": "D", "Triangles down": "v",
+                 "Hexagons": "h", "Pentagons": "p", "Plus": "P", "Crosses": "X", "Stars": "*"}
 VIOLIN_INNER = ["Quartile lines", "Box", "None"]
 _OUTLINE_RGB = {"Black": "black", "Grey": "#808080"}  # "White" (before 1.0): drawn as no outline
 ERROR_COLOURS = ["Black", "Group colour"]
-XY_MARKERS = ["Circles", "Squares", "Triangles", "Diamonds", "Different shapes"]
+XY_MARKERS = list(POINT_MARKERS) + ["Different shapes"]
 XY_LINES = ["Solid", "Dashed", "Dotted", "Dash-dot", "Different styles"]
 XY_ERROR_STYLES = ["Error bars", "Shaded band", "Bars and band"]
-Y2_MARKERS = ["Same as left", "Circles", "Squares", "Triangles", "Diamonds"]
+Y2_MARKERS = ["Same as left"] + list(POINT_MARKERS)
 Y2_COLORS = ["Spine, ticks and label", "Label only", "Black"]
 _LINESTYLES = {"Solid": "-", "Dashed": (0, (5, 2.5)), "Dotted": (0, (1, 1.8)), "Dash-dot": (0, (5, 2, 1, 2))}
 LABEL_ANGLES = ["Auto", "Horizontal", "Angled", "Vertical"]
@@ -1367,7 +1368,7 @@ def _draw_stars(ax, result, data, x, value, hue, order, hue_order, spec, pos):
 # ----------------------------------------------------------------------------
 
 def xy_marker(spec, i):
-    m = {"Circles": "o", "Squares": "s", "Triangles": "^", "Diamonds": "D"}.get(spec.xy_markers)
+    m = POINT_MARKERS.get(spec.xy_markers)
     return m or MARKERS[i % len(MARKERS)]
 
 
@@ -1833,7 +1834,7 @@ def _dual(fig, ax, data, x, value, hue, spec):
         a, color = (ax2 if g in right else ax), col[g]
         marker = xy_marker(spec, i)
         if g in right and spec.y2_marker != "Same as left":
-            marker = {"Circles": "o", "Squares": "s", "Triangles": "^", "Diamonds": "D"}[spec.y2_marker]
+            marker = POINT_MARKERS.get(spec.y2_marker, "s")
         sub = d[d[hue] == g]
         rows = [(xv, *bounds(v[value].to_numpy(float), spec.error, spec.center)) for xv, v in sub.groupby(x)]
         xs, c, lo, hi = (np.array(t) for t in zip(*rows))

@@ -212,16 +212,17 @@ heatmap, contingency table, Kaplan–Meier survival and estimation plots.
 - Error values from your own columns (e.g. SD from another program), one per Y column
 
 **Look:**
-- Size in cm (also shown in inches) with presets; the ExPlot style and others (Classic, Offset axes, Boxed, Grid, Minimal)
+- Size in cm or inches (one switch for the whole app) with presets; the ExPlot style and others (Classic, Offset axes, Boxed, Grid, Minimal)
 - Colour palettes including colour-blind-safe ones (Okabe-Ito, Tol); your own palettes and a colour
   per group or category
 - Axis labels with superscript, subscript, Greek letters, symbols and line breaks; long titles wrap at
-  the axis length; category and group names in italic or bold, or formatted one by one
+  the axis length; category and group names in italic or bold, or formatted one by one, also in part (*At*Phy:
+  double-click the name)
 - Tick numbers plain, with thousands separators, scientific (1×10⁵), as powers of 10 or with a common
   factor (1, 2, 3 and ×10⁵ at the axis), with a chosen number of decimals
 - Y-axis breaks, log axes (base 10, 2 or e), minor ticks, custom axis marks with reference lines
   (style, width and colour; click a line to edit it), shaded ranges and tolerance bands
-- Pictures of the symbols, lines, caps and fills in the Style choices; *Restore defaults* on each
+- Ten point symbols; pictures of the symbols, lines, caps and fills in the Style choices; *Restore defaults* on each
   Format tab
 
 **Figures:** the **Figure** tab arranges several graphs on one page with panel letters (A, a, A), …),
