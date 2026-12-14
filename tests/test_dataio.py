@@ -134,8 +134,8 @@ def test_instrument_exports():
         p = os.path.join(d, "hand.xlsx")
         pd.DataFrame([["Western blot, exp. 12"], [], ["Condition", "Ratio"], ["Veh", 1.0], ["EGF", 2.5],
                       ["EGF", "n.d."]]).to_excel(p, header=False, index=False)
-        x = pd.ExcelFile(p)
-        df, notes = dataio.read_excel_sheet(x, x.sheet_names[0])
+        with pd.ExcelFile(p) as x:          # closed before the folder is removed (Windows locks open files)
+            df, notes = dataio.read_excel_sheet(x, x.sheet_names[0])
         assert list(df.columns) == ["Condition", "Ratio"] and len(df) == 3 and df["Ratio"].dtype == float, df
 
 if __name__ == "__main__":

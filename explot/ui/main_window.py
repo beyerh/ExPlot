@@ -739,13 +739,13 @@ class MainWindow(QMainWindow):
                 detail += "; " + "; ".join(info["notes"])
             return {csv_name: df}, detail
         from ..core.dataio import read_excel_sheet
-        xls = pd.ExcelFile(path)
         book, notes = {}, []
-        for s in xls.sheet_names:            # the table on each sheet, below titles; 'n.d.' cells empty
-            if str(s).startswith("_"):
-                continue
-            book[s], n = read_excel_sheet(xls, s)
-            notes += [f"{s}: {x}" for x in n]
+        with pd.ExcelFile(path) as xls:      # closed at once: Windows locks an open file (Excel cannot save)
+            for s in xls.sheet_names:        # the table on each sheet, below titles; 'n.d.' cells empty
+                if str(s).startswith("_"):
+                    continue
+                book[s], n = read_excel_sheet(xls, s)
+                notes += [f"{s}: {x}" for x in n]
         if not book:
             raise ValueError("The file has no data sheets.")
         if ask and len(book) > 1:
