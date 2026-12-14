@@ -53,6 +53,57 @@ def combo(items, current=None, wide=False):
     return c
 
 
+class LabelCombo(QComboBox):
+    """A combo box that shows short names for long settings values: the values (what settings, projects and
+    the statistics use) stay the full option texts, and each item's tooltip explains it in full."""
+
+    def __init__(self, options, current=None):
+        super().__init__()
+        for value, label, tip in options:
+            self.addItem(label, value)
+            self.setItemData(self.count() - 1, tip, Qt.ToolTipRole)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumContentsLength(14)
+        self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        if current is not None:
+            self.setCurrentText(current)
+
+    def currentText(self):
+        value = self.currentData()
+        return value if value is not None else super().currentText()
+
+    def findText(self, text, *args):
+        i = self.findData(text)
+        return i if i >= 0 else super().findText(text, *args)
+
+    def setCurrentText(self, text):
+        i = self.findText(text)
+        if i >= 0:
+            self.setCurrentIndex(i)
+
+
+GROUPED_LABELS = [
+    (st.GROUPED_SEPARATE_RAW, "No correction across categories",
+     "Separate tests per category, each category on its own: a test in each category with its own variance, "
+     "not corrected across the categories (with 3+ groups, the post-hoc test corrects within the category). "
+     "Fits when each category is its own claim (\"it works in HEK\", separately \"in CHO\")."),
+    (st.GROUPED_SEPARATE_HOLM, "Family-wise error (Holm-Šídák)",
+     "Separate tests per category, corrected across the categories for the family-wise error (Holm-Šídák; with "
+     "3+ groups, within each category and then Šídák across): the chance of any false positive on the graph "
+     "stays at alpha. Fits when any single hit is the claim (\"it works in at least one\")."),
+    (st.GROUPED_SEPARATE_FDR, "False discovery rate (BH)",
+     "Separate tests per category, false discovery rate across the categories (Benjamini-Hochberg q-values over "
+     "all comparisons of the graph): among the hits, the expected share of false ones stays at most alpha. Fits "
+     "a screen whose result is a list of hits (\"these 3 of 20 genes respond\")."),
+    (st.GROUPED_TWO_WAY, "Two-way ANOVA",
+     "Two-way ANOVA + multiple comparisons (chosen by Compare): one model for categories × groups with the "
+     "interaction, variance pooled over all cells, as GraphPad Prism does for grouped data."),
+    (st.GROUPED_TWO_WAY_RM, "Two-way RM ANOVA (subjects = Replicate)",
+     "Two-way repeated measures ANOVA (subjects = Replicate) + Šídák: the same subjects are measured in every "
+     "group of every category."),
+]
+
+
 class FontCombo(QComboBox):
     """Font list that keeps a font that is not installed here (Arial on Linux, a project made on another
     computer): it is listed first and kept in the settings, and the graph uses a similar font."""
@@ -121,7 +172,7 @@ class StatsPanel(QWidget):
         self.alternative = combo(st.ALTERNATIVE_OPTIONS, d["alternative"])
         self.anova = combo(st.ANOVA_OPTIONS, d["anova_type"], True)
         self.posthoc = combo(st.POSTHOC_OPTIONS, d["posthoc_type"], True)
-        self.grouped = combo(st.GROUPED_OPTIONS, d["grouped_analysis"], True)
+        self.grouped = LabelCombo(GROUPED_LABELS, d["grouped_analysis"])
         self.family = combo(st.FAMILY_OPTIONS, d["two_way_family"])
         self.family.setToolTip("After a two-way ANOVA, which comparisons are corrected together. One family "
                                "for the graph: across all categories (strictest; protects every claim of the "

@@ -322,11 +322,12 @@ def hints(res, rerun=None, design=None):
     n_cat = len({c.category for c in res.comparisons if np.isfinite(c.p_value)})
     if (grouped and s["grouped_analysis"] == st.GROUPED_SEPARATE_RAW and n_cat >= SCREEN_CATEGORIES
             and any(c.p_value <= res.alpha for c in res.comparisons if np.isfinite(c.p_value))):
-        out.append(Hint(f"{n_cat} categories are tested, each on its own: with no effect anywhere, "
+        out.append(Hint(f"{n_cat} categories are tested without a correction across them: with no effect anywhere, "
                         f"{1 - (1 - res.alpha) ** n_cat:.0%} of such graphs still show at least one significant "
-                        "category. Fine when each category is its own question; if the graph is a screen and "
-                        "any hit counts, correct across the categories too.", "info",
-                        {"grouped_analysis": st.GROUPED_SEPARATE_HOLM}, "Correct across categories"))
+                        "category. Right when each category is a conclusion of its own. If the conclusion rests on "
+                        "the categories together, correct across them: the false discovery rate for a list of hits, "
+                        "the family-wise error (Holm-Šídák) when any single hit is the claim (Test wizard or "
+                        "Format › Statistics › Grouped data).", "info"))
 
     # 3. too few values
     if n_min < 2:
@@ -424,7 +425,8 @@ def recommend(paired, ranks, k, compare=st.COMPARE_ALL, control=None, two_way=No
     answers keep separate tests per category. design / superplot: a subjects or experiments column
     (``design()``) and whether to test the experiment means (SuperPlot); they add 'replicate' and
     'kind' (graph settings) to the result. across: separate tests per category, corrected across the
-    categories as well (one family for the graph). log: compare the logarithms (fold changes; not with
+    categories as well: True for the family-wise error (Holm-Šídák / Šídák: any hit on the graph is the
+    claim), "fdr" for the false discovery rate (Benjamini-Hochberg: a list of hits is the claim). log: compare the logarithms (fold changes; not with
     ranks, which a log does not change)."""
     if two_way and (paired or ranks):
         two_way = False
@@ -479,11 +481,17 @@ def recommend(paired, ranks, k, compare=st.COMPARE_ALL, control=None, two_way=No
             why.append(f"All {k * (k - 1) // 2} pairs are compared, corrected for that number.")
     if two_way is not None:
         s["grouped_analysis"] = (st.GROUPED_TWO_WAY if two_way else
+                                 st.GROUPED_SEPARATE_FDR if across == "fdr" else
                                  st.GROUPED_SEPARATE_HOLM if across else st.GROUPED_SEPARATE_RAW)
         if two_way:
             why = why[1:]           # the tests for one category do not apply
             why.append("Grouped data: one two-way ANOVA tests both factors and their interaction, then compares "
                        "the groups within each category (Šídák), with the variance pooled over all cells.")
+        elif across == "fdr":
+            why.append("Grouped data: a separate test in each category (its own variance), then the false "
+                       "discovery rate is controlled over all comparisons of the graph (Benjamini-Hochberg q-values): "
+                       "among the hits, the expected share of false ones stays at most α. Suits a screen whose "
+                       "result is a list of hits to follow up.")
         elif across:
             why.append("Grouped data: a separate test in each category (its own variance), then corrected "
                        "across the categories (Šídák; Holm-Šídák for two groups), so all comparisons of the "

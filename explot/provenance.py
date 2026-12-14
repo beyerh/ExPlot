@@ -68,9 +68,11 @@ RULES = [
     (r"^Levene|^Brown-Forsythe", "scipy.stats.levene"),
 ]
 
-ADJUSTMENTS = [
-    (r"Holm-Šídák", "statsmodels.stats.multitest.multipletests (holm-sidak)"),
-    (r"Benjamini|FDR|two-stage", "statsmodels.stats.multitest.multipletests"),
+ADJUSTMENTS = [     # (pattern, name in a methods text, how it is computed)
+    (r"Holm-Šídák", "Holm-Šídák", "statsmodels.stats.multitest.multipletests (holm-sidak)"),
+    (r"two-stage", "two-stage step-up FDR (Benjamini, Krieger & Yekutieli)",
+     "statsmodels.stats.multitest.multipletests (fdr_tsbky)"),
+    (r"Benjamini|FDR", "Benjamini-Hochberg FDR", "statsmodels.stats.multitest.multipletests (fdr_bh)"),
 ]
 
 # for graph types that write their own analysis text: (pattern anywhere in the text, method, how)
@@ -131,10 +133,17 @@ def source(test):
 
 
 def adjustment_source(adjustment):
-    for pattern, how in ADJUSTMENTS:
+    for pattern, _name, how in ADJUSTMENTS:
         if re.search(pattern, str(adjustment)):
             return how
     return ""
+
+
+def adjustment_name(adjustment):
+    for pattern, name, _how in ADJUSTMENTS:
+        if re.search(pattern, str(adjustment)):
+            return name
+    return re.sub(r"\s*\(m=\d+\)", "", str(adjustment))
 
 
 def versions():
@@ -179,7 +188,7 @@ def methods_pairs(stats_result):
     for a in dict.fromkeys(c.adjustment for c in stats_result.comparisons):
         how = adjustment_source(a)
         if how and not any(h == how for _, h in out):
-            out.append((re.sub(r"\s*\(m=\d+\)", "", str(a)), how))
+            out.append((adjustment_name(a), how))
     return out
 
 

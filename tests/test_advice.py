@@ -204,13 +204,26 @@ def test_wizard_grouped_choices_and_sketch():
     d = TestWizard(None, res, {}, ["Ctrl", "KO"], {"df": df, "x": "c", "value": "v", "hue": None, "replicate": None})
     assert d.two_way.checkedId() == 0                         # the default: each category on its own
     d._show(d.pages.index(d.grouped_page))
-    assert d.SUGGESTED in d.two_way.button(1).text()          # 6 categories: a screen, correct across them
+    assert all(d.SUGGESTED not in d.two_way.button(i).text() for i in range(4))   # the conclusion is the user's
+    lay = d.grouped_page.layout()
+    order = [lay.indexOf(d.two_way.button(i)) for i in (0, 1, 3, 2)]
+    assert order == sorted(order)                             # none, Holm-Šídák, FDR, then the two-way ANOVA
+    assert "G0" in d.grouped_desc[0].text() and "KO differs from Ctrl" in d.grouped_desc[0].text()
+    assert "no correction across the categories" in d.grouped_page.note.text()
+    d.two_way.button(3).setChecked(True)
+    assert d.sketch.state["fdr"] and "Benjamini-Hochberg" in d.sketch_note.text()
+    assert "Benjamini-Hochberg" in d.grouped_page.note.text() and "q-values" in d.grouped_page.note.text()
+    d.two_way.button(0).setChecked(True)
     assert "26%" in d.sketch_note.text()                      # 1 - 0.95 ** 6
     d.two_way.button(1).setChecked(True)
     assert d.sketch.state["analysis"] == "graph" and "Holm-Šídák" in d.sketch_note.text()
     d._skip()
     assert d.result_settings["grouped_analysis"] == st.GROUPED_SEPARATE_HOLM
-    assert "corrected across categories" in d.summary.text()
+    assert "Holm-Šídák" in d.summary.text()
+    d.two_way.button(3).setChecked(True)
+    d._show(len(d.pages) - 1)
+    assert d.result_settings["grouped_analysis"] == st.GROUPED_SEPARATE_FDR
+    assert "false discovery rate" in d.summary.text()
     d.two_way.button(2).setChecked(True)
     d._show(len(d.pages) - 1)
     assert d.result_settings["grouped_analysis"] == st.GROUPED_TWO_WAY
@@ -268,10 +281,10 @@ def test_screen_of_many_categories_suggests_correction():
             for c in range(6) for g in ("WT", "KO") for _ in range(4)]
     df = pd.DataFrame(rows, columns=["c", "g", "v"])
     res, rerun = run(df, "c", "v", "g")
-    hs = [h for h in advice.hints(res, rerun) if h.button == "Correct across categories"]
-    assert hs and "6 categories" in hs[0].text and hs[0].action == {"grouped_analysis": st.GROUPED_SEPARATE_HOLM}
+    hs = [h for h in advice.hints(res, rerun) if "without a correction across them" in h.text]
+    assert hs and "6 categories" in hs[0].text and not hs[0].action and "false discovery rate" in hs[0].text
     res, rerun = run(df[df.c.isin(["gene0", "gene1", "gene2"])], "c", "v", "g")     # few categories: no hint
-    assert not [h for h in advice.hints(res, rerun) if h.button == "Correct across categories"]
+    assert not [h for h in advice.hints(res, rerun) if "without a correction across them" in h.text]
 
 if __name__ == "__main__":
     tests = [(k, f) for k, f in sorted(globals().items()) if k.startswith("test_")]

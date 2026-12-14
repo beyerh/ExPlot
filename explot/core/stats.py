@@ -76,7 +76,12 @@ LEGACY_OPTIONS["Separate tests per category (Holm-Šídák across categories)"] 
 # recommended "one family per row"; correcting across categories suits screens of many categories
 GROUPED_SEPARATE_RAW = "Separate tests per category, each category on its own"
 LEGACY_OPTIONS["Separate tests per category (uncorrected)"] = GROUPED_SEPARATE_RAW   # until 1.0b3
-GROUPED_OPTIONS = [GROUPED_SEPARATE_RAW, GROUPED_SEPARATE_HOLM, GROUPED_TWO_WAY, GROUPED_TWO_WAY_RM]
+# a screen of many categories: the false discovery rate (Benjamini-Hochberg) over all comparisons of the graph,
+# as Prism recommends for multiple t tests; fewer false positives than uncorrected, more power than Holm-Šídák
+GROUPED_SEPARATE_FDR = "Separate tests per category, false discovery rate across categories"
+GROUPED_ACROSS = (GROUPED_SEPARATE_HOLM, GROUPED_SEPARATE_FDR)
+GROUPED_OPTIONS = [GROUPED_SEPARATE_RAW, GROUPED_SEPARATE_HOLM, GROUPED_SEPARATE_FDR, GROUPED_TWO_WAY,
+                   GROUPED_TWO_WAY_RM]
 NO_SUBJECT = "None (match by row order)"
 
 # Which comparisons follow an ANOVA (as in GraphPad Prism's "Multiple comparisons" tab)
@@ -1426,6 +1431,18 @@ def _holm_sidak(p_values):
     return adj
 
 
+def _bh(p_values):
+    """Benjamini-Hochberg adjusted p-values (q-values; same order as the input). A comparison is a discovery at a
+    false discovery rate Q when its q-value is at most Q."""
+    from statsmodels.stats.multitest import multipletests
+    p = np.asarray(p_values, dtype=float)
+    adj = np.full(len(p), np.nan)
+    ok = np.isfinite(p)
+    if ok.any():
+        adj[ok] = multipletests(p[ok], method="fdr_bh")[1]
+    return adj
+
+
 # ----------------------------------------------------------------------------
 # Analysis of one set of groups
 # ----------------------------------------------------------------------------
@@ -1964,7 +1981,7 @@ def _add_design_notes(res, s, n_blocks):
     planned = s.get('comparisons', COMPARE_ALL) != COMPARE_ALL
     if uses_multi and planned:
         what = "each group with the control" if s.get('comparisons') == COMPARE_CONTROL else "the selected pairs"
-        res.notes.append(f"Only {what} are compared after the ANOVA, so the multiple-comparison correction "
+        res.notes.append(f"After the ANOVA only {what} {'is' if 'control' in what else 'are'} compared, so the multiple-comparison correction "
                          "covers fewer comparisons than all pairs (more power). The test follows from the "
                          "ANOVA type: Dunnett (one-way ANOVA vs control), Šídák (pooled variance, "
                          "paired or Wilcoxon tests), Dunnett's T3 (Welch's ANOVA) or Dunn (Kruskal-Wallis). The post-hoc setting is not used.")
@@ -1991,7 +2008,30 @@ def _correct_across_categories(res, n_blocks):
         return
     two_group = [c for c in res.comparisons if c.test in TTEST_LABELS.values() and np.isfinite(c.p_value)]
     has_multi = bool(res.omnibus)
-    if res.settings['grouped_analysis'] == GROUPED_SEPARATE_HOLM and has_multi:
+    if res.settings['grouped_analysis'] == GROUPED_SEPARATE_FDR:
+        # Benjamini-Hochberg over every comparison of the graph. With 3+ groups each p-value is first adjusted
+        # within its category by the post-hoc test (the family-wise error inside a category stays controlled),
+        # so the FDR step over them is conservative.
+        tested = [c for c in res.comparisons if np.isfinite(c.p_value)]
+        cats = {c.category for c in tested}
+        if len(tested) > 1 and len(cats) > 1:
+            m = len(tested)
+            for c, q in zip(tested, _bh([c.p_value for c in tested])):
+                within = c.adjustment not in ("none", "") and has_multi
+                if not np.isfinite(c.p_unadjusted) and c.test in TTEST_LABELS.values():
+                    c.p_unadjusted = c.p_value
+                c.p_value = float(q)
+                c.adjustment = (f"{c.adjustment} within the category, then FDR (Benjamini-Hochberg, m={m})"
+                                if within else f"FDR (Benjamini-Hochberg, m={m})")
+                c.significance = pval_to_annotation(c.p_value, res.alpha)
+            res.notes.append(
+                f"A separate test is run within each of the {n_blocks} categories. The p-values"
+                + (" (adjusted within each category by the post-hoc test)" if has_multi else "")
+                + f" are adjusted across all {m} comparisons of the graph for the false discovery rate "
+                f"(Benjamini-Hochberg): they are q-values, and among the comparisons with q ≤ {res.alpha:g} the "
+                f"expected share of false discoveries is at most {res.alpha:.0%}. Suited to a screen of many "
+                f"categories; the {ci_label(res.alpha)}s are for each category on its own.")
+    elif res.settings['grouped_analysis'] == GROUPED_SEPARATE_HOLM and has_multi:
         # 3+ groups: each category's post-hoc p-values are already adjusted within the category; a Šídák
         # step over the categories (independent data) makes the whole graph one family, as for 2 groups
         cats = {c.category for c in res.comparisons if np.isfinite(c.p_value)}

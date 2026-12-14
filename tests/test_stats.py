@@ -926,6 +926,36 @@ def test_log_scale_consistency():
     assert "above 0" in bad.error and not bad.comparisons
     assert not es.calculate_statistics(sub, "cat", "val", None, {}).log_scale
 
+def test_fdr_across_categories_matches_benjamini_hochberg():
+    from statsmodels.stats.multitest import multipletests
+    rng = np.random.default_rng(21)
+    rows = [(f"gene{c}", g, rng.normal(10 + (c * 0.6 if g == "KO" else 0), 1))
+            for c in range(8) for g in ("WT", "KO") for _ in range(5)]
+    d = pd.DataFrame(rows, columns=["cat", "grp", "v"])
+    raw = es.calculate_statistics(d, "cat", "v", "grp", settings={"grouped_analysis": es.GROUPED_SEPARATE_RAW})
+    fdr = es.calculate_statistics(d, "cat", "v", "grp", settings={"grouped_analysis": es.GROUPED_SEPARATE_FDR})
+    holm = es.calculate_statistics(d, "cat", "v", "grp", settings={"grouped_analysis": es.GROUPED_SEPARATE_HOLM})
+    p = np.array([c.p_value for c in raw.comparisons])
+    q = np.array([c.p_value for c in fdr.comparisons])
+    assert np.allclose(q, multipletests(p, method="fdr_bh")[1])
+    assert np.allclose([c.p_unadjusted for c in fdr.comparisons], p)
+    assert all("Benjamini-Hochberg, m=8" in c.adjustment for c in fdr.comparisons)
+    assert all(c.significance == es.pval_to_annotation(c.p_value, 0.05) for c in fdr.comparisons)
+    # more power than the family-wise correction, never more than uncorrected
+    assert np.all(q <= np.array([c.p_value for c in holm.comparisons]) + 1e-12) and np.all(q >= p - 1e-12)
+    assert any("false discovery rate" in n for n in fdr.notes)
+    # 3+ groups: BH over the post-hoc p-values adjusted within each category
+    rows = [(f"c{c}", g, rng.normal(10 + gi * c * 0.4, 1)) for c in range(4)
+            for gi, g in enumerate(("A", "B", "C")) for _ in range(5)]
+    d = pd.DataFrame(rows, columns=["cat", "grp", "v"])
+    own = es.calculate_statistics(d, "cat", "v", "grp", settings={"grouped_analysis": es.GROUPED_SEPARATE_RAW})
+    fdr = es.calculate_statistics(d, "cat", "v", "grp", settings={"grouped_analysis": es.GROUPED_SEPARATE_FDR})
+    p = np.array([c.p_value for c in own.comparisons])
+    assert len(p) == 12 and np.allclose([c.p_value for c in fdr.comparisons], multipletests(p, method="fdr_bh")[1])
+    assert all("within the category, then FDR" in c.adjustment for c in fdr.comparisons)
+    assert not fdr.family_question
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0

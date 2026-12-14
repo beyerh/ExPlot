@@ -161,6 +161,8 @@ def apply_theme(app, appearance="Light"):
         QGroupBox#section::indicator:unchecked {{ image: url({right}); }}
 
         QLabel#muted {{ color: {c['muted']}; font-size: 11px; }}
+        QFrame#optionCard {{ border: 1px solid transparent; border-radius: 6px; }}
+        QFrame#optionCard[selected="true"] {{ border: 1px solid {c['accent']}; background: {c['hover']}; }}
         QLabel#pipeline {{ background: {c['hover']}; border-left: 3px solid {c['accent']}; border-radius: 4px;
                           padding: 6px 8px; font-size: 12px; }}
         QLabel#figureTitle {{ font-size: 16px; font-weight: 600; }}

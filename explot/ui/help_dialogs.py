@@ -8,7 +8,7 @@ import numpy as np
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QPlainTextEdit,
-    QPushButton, QRadioButton, QStackedWidget, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
+    QFrame, QPushButton, QRadioButton, QStackedWidget, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from .. import advice
@@ -103,7 +103,15 @@ Tukey, Games-Howell and the other all-pairs tests treat the groups as independen
 category (Tukey, Dunnett or Šídák). It pools one variance over all cells, so the SDs should be similar; on a
 log scale the interaction asks whether the fold change differs between categories. <b>Separate tests per
 category</b> run a test in each category with its own variance: each category on its own (the default), or
-corrected across the categories when the graph is a screen and any hit counts.</p>""",
+corrected across the categories.</p>
+<p><b>Which tests to correct together?</b> A family is the set of tests behind one claim. If you claim
+"the treatment works in HEK cells" and, separately, "in CHO cells", each test stands alone: no correction
+across the categories. If you claim "it works in at least one cell line", the tests support that one claim
+together: correct across them for the family-wise error (<b>Holm-Šídák</b>: the chance of any false positive
+on the graph stays at α). If the result is a list of hits, as in "these 3 of 20 genes respond", control the
+<b>false discovery rate</b> instead (Benjamini-Hochberg q-values: among the hits, the expected share of
+false ones stays at most α). It has more power than Holm-Šídák and is what GraphPad Prism recommends for
+many t tests, one per row.</p>""",
     "Multiple comparisons": """
 <h3>After the ANOVA</h3>
 <ul>
@@ -228,6 +236,7 @@ class TestWizard(QDialog):
         self.pages = []
         self.replicates = self.compare = self.two_way = None
         self.n_cat = len(self.fams) if self.grouped else 1
+        self.cat_names = list(dict.fromkeys(str(d.category) for d in stats.descriptives)) if self.grouped else []
 
         if 0 < self.k < 2:
             page = QWidget()
@@ -340,17 +349,8 @@ class TestWizard(QDialog):
         # 4. grouped data: what is tested, and which comparisons are corrected together
         if self.grouped:
             now = s["grouped_analysis"]
-            current = {st.GROUPED_SEPARATE_HOLM: 1, st.GROUPED_TWO_WAY: 2}.get(now, 0)
-            self.grouped_page, self.two_way = self._choice_page(
-                f"Your graph has {self.n_cat} categories (X) with the groups compared inside each. "
-                "Is each category its own question?",
-                [("Yes, each category on its own: a separate test in each category", current == 0),
-                 ("No, any hit on the graph counts: separate tests, corrected across the categories",
-                  current == 1),
-                 ("One two-way ANOVA for the whole graph, comparisons within each category (as GraphPad "
-                  "Prism does)", current == 2)],
-                "")
-            self.grouped_page.focus = "grouped"
+            current = {st.GROUPED_SEPARATE_HOLM: 1, st.GROUPED_TWO_WAY: 2, st.GROUPED_SEPARATE_FDR: 3}.get(now, 0)
+            self._build_grouped_page(current)
 
         # 5. summary
         page = QWidget()
@@ -418,6 +418,85 @@ class TestWizard(QDialog):
         self.pages.append(page)
         return page, group
 
+    def _examples(self):
+        """A pair of categories and the groups compared, from the user's own graph, for the examples."""
+        cats = self.cat_names or ["A", "B"]
+        a, b = cats[0], cats[1] if len(cats) > 1 else cats[0]
+        what = (f"{self.groups[1]} differs from {self.groups[0]}" if self.k == 2 else
+                f"the {self.k} groups differ" if self.k > 2 else "the groups differ")
+        return a, b, what
+
+    def _build_grouped_page(self, current):
+        """Grouped data: a separate test per category, then which correction across the categories (none, the
+        family-wise error or the false discovery rate), or one two-way ANOVA. The choice depends on the
+        conclusion drawn from the graph, so no answer is suggested from the data; the data only warn when a
+        two-way ANOVA's pooled variance would mislead."""
+        nc, pct = self.n_cat, f"{self.alpha:.0%}"
+        a, b, what = self._examples()
+        within = " The post-hoc test still corrects the comparisons inside each category." if self.k > 2 else ""
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.addWidget(QLabel(f"<b>A separate test runs in each of the {nc} categories. Which correction across the "
+                           "categories fits your conclusion?</b>", wordWrap=True))
+        v.addWidget(QLabel("Choose by the conclusion you draw, not by the data: the tests behind one conclusion "
+                           "are corrected together.", objectName="muted", wordWrap=True))
+        group = QButtonGroup(page)
+        self.grouped_desc, cards = {}, {}
+
+        def option(i, title, desc):
+            card = QFrame(objectName="optionCard")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(8, 5, 8, 6)
+            cl.setSpacing(1)
+            b_ = QRadioButton(title)
+            f = b_.font()
+            f.setBold(True)
+            b_.setFont(f)
+            b_.setChecked(i == current)
+            group.addButton(b_, i)
+            cl.addWidget(b_)
+            d = QLabel(desc, objectName="muted", wordWrap=True)
+            d.setTextFormat(Qt.RichText)
+            d.setContentsMargins(22, 0, 0, 0)
+            card.mousePressEvent = d.mousePressEvent = lambda _e, btn=b_: btn.setChecked(True)
+            cl.addWidget(d)
+            v.addWidget(card)
+            self.grouped_desc[i], cards[i] = d, card
+
+        def mark(*_):
+            for i, card in cards.items():
+                card.setProperty("selected", group.checkedId() == i)
+                card.style().unpolish(card)
+                card.style().polish(card)
+
+        option(0, "No correction across categories",
+               f"Each category is its own conclusion: <i>in {a}, {what}</i>; separately, <i>in {b}, …</i> "
+               f"Each test keeps its error rate of {pct}.{within}")
+        option(1, "Family-wise error rate (Holm-Šídák)",
+               f"One conclusion from all categories: <i>{what} in at least one category</i>. The chance of any "
+               f"false positive on the graph stays at {pct}. Strictest.")
+        option(3, "False discovery rate (Benjamini-Hochberg)",
+               f"A list of hits to follow up: <i>the categories in which {what}</i>. On average at most {pct} of "
+               "the hits are false. Finds more than Holm-Šídák.")
+        v.addSpacing(4)
+        v.addWidget(QLabel("<b>Or one model for the whole graph</b>", wordWrap=True))
+        option(2, "Two-way ANOVA",
+               "One variance pooled over all cells; tests categories, groups and their interaction, then compares "
+               "the groups inside each category (as GraphPad Prism does). Needs similar SDs in all cells.")
+        group.idToggled.connect(mark)
+        if group.checkedId() < 0:
+            group.button(0).setChecked(True)
+        mark()
+        v.addSpacing(6)
+        page.note = QLabel(objectName="pipeline", wordWrap=True)
+        page.note.setTextFormat(Qt.RichText)
+        v.addWidget(page.note)
+        v.addStretch(1)
+        self.stack.addWidget(page)
+        self.pages.append(page)
+        page.focus = "grouped"
+        self.grouped_page, self.two_way = page, group
+
     def _choice(self, question, options, note, suggested=None):
         return self._choice_page(question, options, note, suggested)[1]
 
@@ -467,6 +546,7 @@ class TestWizard(QDialog):
         s, _ = advice.recommend(**a)
         mode = {st.COMPARE_ALL: "all", st.COMPARE_CONTROL: "control"}.get(a["compare"], "selected")
         analysis = "two_way" if a.get("two_way") else ("graph" if a.get("across") else "own")
+        fdr = a.get("across") == "fdr"
         superplot = self._superplot() or self.superplot_now
         within = self._within(s)
         warn = {}
@@ -477,7 +557,7 @@ class TestWizard(QDialog):
             analysis = "own"            # recommend() falls back to separate tests
         self.sketch.show(focus=focus, paired=a["paired"], compare=mode, control=a.get("control"),
                          analysis=analysis, superplot=superplot if focus != "replicates" else a.get("superplot"),
-                         ranks=a["ranks"], log=a["log"], warn=warn, family_method=within)
+                         ranks=a["ranks"], log=a["log"], warn=warn, family_method=within, fdr=fdr)
         self.sketch_note.setText(self._caption(focus, a, s, analysis, within))
         if page is getattr(self, "grouped_page", None):
             page.note.setText(self._grouped_note(analysis, a))
@@ -517,6 +597,11 @@ class TestWizard(QDialog):
                         f"Comparisons are made within each category ({within or 'Šídák'}).")
             per = ("the pairs you tick" if m is None else "1 test per category" if m == 1 else
                    f"{m} comparisons per category")
+            if self.grouped and analysis == "graph" and a.get("across") == "fdr":
+                return (f"The orange box: all comparisons of the {nc} categories"
+                        + ("" if m == 1 else ", each first corrected within its category,")
+                        + " get Benjamini-Hochberg q-values. Among the hits, the expected share of false ones "
+                        f"stays at most {self.alpha:g}.")
             if self.grouped and analysis == "graph" and m == 1:
                 return (f"One test per category; the orange box corrects the {nc} tests together (Holm-Šídák): "
                         f"the chance of any false positive on the graph stays at {self.alpha:g}.")
@@ -563,49 +648,40 @@ class TestWizard(QDialog):
         return "".join(f"<p>{x}</p>" for x in out)
 
     def _grouped_note(self, analysis, a):
+        """What ExPlot will run for the answer chosen, in plain words, and one fact from the data."""
         nc = self.n_cat
-        out = []
-        if analysis == "own":
-            out.append("Fits when each category answers its own question (e.g. one gene, one time point or one "
-                       "cell line per category) and you report them one by one. Each category uses its own "
-                       "variance" + ("." if self.k <= 2 else "; the post-hoc test corrects within it."))
-            out.append(f"<b>Pay attention:</b> with {nc} categories and no real effect, up to "
-                       f"{self._false_hit(nc):.0%} of such graphs still show at least one significant result.")
-            if nc >= advice.SCREEN_CATEGORIES:
-                out.append("For a screen of many categories where any hit counts, correct across them.")
-        elif analysis == "graph":
-            how = ("the tests are corrected across the categories (Holm-Šídák)" if self.k <= 2 else
-                   "corrections are applied within each category, then across the categories (Šídák)")
-            out.append("Fits a screen: you look for any category that responds, and the graph as a whole is "
-                       f"the finding. With {nc} categories, {how}, so the chance of any false positive on the "
-                       f"graph stays at {self.alpha:g}.")
-            out.append("<b>Pay attention:</b> stricter, so a real effect in one category needs a smaller p to "
-                       "count.")
+        s, _ = advice.recommend(**a)
+        if self.k <= 2:
+            test = st.TTEST_LABELS.get(s["test_type"], s["test_type"])
         else:
-            out.append("One model for categories × groups: it tests both factors and their interaction (does the "
-                       "group difference depend on the category?), with more power from the pooled variance.")
+            test = (f"{st.ANOVA_LABELS.get(s['anova_type'], s['anova_type'])} with "
+                    + (s["posthoc_type"] if s["comparisons"] == st.COMPARE_ALL else
+                       "comparisons with the control" if s["comparisons"] == st.COMPARE_CONTROL else
+                       "the pairs you tick"))
+        across = a.get("across")
+        if analysis == "two_way":
+            run = ("One two-way ANOVA for all categories and groups, then the groups are compared inside each "
+                   f"category ({self._within(s) or 'Šídák'}).")
             ratio, worst = self._ratio(a["log"])
-            scale = " on the log scale" if a["log"] else ""
-            if ratio >= advice.SD_RATIO:
-                out.append(f"<b>Pay attention:</b> in your data the SDs differ {ratio:.1f}-fold between the cells"
-                           f"{scale} (largest in '{worst}'), so one pooled variance misleads here. Separate tests "
-                           "are safer, or test that category on its own"
-                           + (" (a category at the background level of the assay often has the largest spread "
-                              "on a log scale)." if a["log"] else "."))
-            else:
-                out.append(f"In your data the SDs differ at most {ratio:.1f}-fold between the cells{scale}, so a "
-                           "pooled variance is fair.")
-            sp = self.spread
-            if not a["log"] and sp is not None and sp.multiplicative:
-                lr, _ = self._ratio(True)
-                out.append(f"Your values look multiplicative ({sp.describe()}): on a log scale (fold changes, "
-                           f"previous step) the SDs would differ {lr:.1f}-fold instead.")
-            if a["paired"] or a["ranks"]:
-                out.append("<b>Pay attention:</b> this two-way ANOVA needs independent values compared by means; with "
-                           "your other answers, separate tests are used instead.")
-        return "".join(f"<p>{x}</p>" for x in out)
+            fact = (f"Your SDs differ {ratio:.1f}-fold between the cells{' on the log scale' if a['log'] else ''} "
+                    f"(largest in '{worst}'): the pooled variance misleads here; separate tests are safer."
+                    if ratio >= advice.SD_RATIO else
+                    f"Your SDs differ at most {ratio:.1f}-fold between the cells: a pooled variance is reasonable.")
+        elif analysis == "graph" and across == "fdr":
+            run = (f"{test} in each category; then all p-values of the graph are adjusted by Benjamini-Hochberg "
+                   "(shown as q-values" + (", after the correction inside each category" if self.k > 2 else "")
+                   + ").")
+            fact = "It limits the share of false hits, not the chance of any single one."
+        elif analysis == "graph":
+            run = (f"{test} in each category; then the p-values are adjusted across the {nc} categories by "
+                   + ("Holm-Šídák." if self.k <= 2 else "Šídák, after the correction inside each category."))
+            fact = "A real effect in one category needs a smaller p to count."
+        else:
+            run = f"{test} in each category; no correction across the categories."
+            fact = (f"With {nc} categories and no real effect anywhere, {self._false_hit(nc):.0%} of such graphs "
+                    "still show at least one significant category by chance.")
+        return f"<b>ExPlot will run:</b> {run}<br><span style='font-size:11px'>{fact}</span>"
 
-    # ---------------------------------------------------------------- what the data say
     def _superplot(self):
         return self.replicates is not None and self.replicates.checkedId() == 0
 
@@ -778,10 +854,11 @@ class TestWizard(QDialog):
             unequal = self._ratio(log)[0] >= advice.SD_RATIO
             if self.two_way.checkedId() == 2 and unequal:
                 self.two_way.button(0).setChecked(True)
-            suggested = 1 if self.n_cat >= advice.SCREEN_CATEGORIES else (0 if unequal else None)
-            for i in (0, 1, 2):
-                b = self.two_way.button(i)
-                b.setText(b.text().replace(self.SUGGESTED, "") + (self.SUGGESTED if i == suggested else ""))
+            if unequal:
+                ratio, worst = self._ratio(log)
+                self.grouped_desc[2].setText(
+                    self.grouped_desc[2].text() + f" <span style='color:#d9653b'>Your SDs differ "
+                    f"{ratio:.0f}-fold between the cells (largest in {worst}): not advisable here.</span>")
             self._grouped_set = True
         if page is getattr(self, "paired_page", None) and self._superplot() and self.design.in_every_group \
                 and not getattr(self, "_paired_set", False):
@@ -814,7 +891,8 @@ class TestWizard(QDialog):
                     log=self.ranks.checkedId() == 2, k=max(self.k, 2),
                     compare=compare, control=control,
                     two_way=None if self.two_way is None else self.two_way.checkedId() == 2,
-                    across=self.two_way is not None and self.two_way.checkedId() == 1,
+                    across=False if self.two_way is None else {1: True, 3: "fdr"}.get(self.two_way.checkedId(),
+                                                                                       False),
                     design=self.design, superplot=self._superplot())
 
     def _summarise(self):
@@ -839,9 +917,11 @@ class TestWizard(QDialog):
         if s.get("grouped_analysis") == st.GROUPED_TWO_WAY:
             tests = ["Two-way ANOVA, then Šídák comparisons within each category"]
         elif s.get("grouped_analysis") == st.GROUPED_SEPARATE_HOLM:
-            tests.append("in each category, corrected across categories")
+            tests.append("in each category; family-wise error rate across the categories (Holm-Šídák)")
+        elif s.get("grouped_analysis") == st.GROUPED_SEPARATE_FDR:
+            tests.append("in each category; false discovery rate across the categories (Benjamini-Hochberg)")
         elif s.get("grouped_analysis"):
-            tests.append("in each category, each category on its own")
+            tests.append("in each category; no correction across the categories")
         if s.get("log_scale"):
             tests.append("on a log scale (fold changes)")
         if s.get("kind"):

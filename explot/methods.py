@@ -1,4 +1,5 @@
 """Ready-to-paste methods text for the current graph, and the software versions to cite."""
+import re
 
 
 def versions():
@@ -51,18 +52,40 @@ def methods(spec, result):
                  + (" with individual values as points." if spec.show_points else "."))
     elif kind in ("XY", "XY two Y axes") and err and spec.xy_display != "All points":
         s.append(f"Points show the {centre} ± {err}.")
-    if spec.replicate and kind in ("Bar", "Box", "Violin", "Scatter dot"):
-        s.append(f"Biological replicates ('{spec.replicate}') are shown separately and statistics were "
-                 "calculated on replicate means (SuperPlot; Lord et al. 2020).")
     stres = getattr(result, "stats", None)
+    averaged = stres is not None and any(str(n).startswith("Replicates:") for n in stres.notes)
+    if spec.replicate and kind == "Scatter dot" and not spec.group:
+        s.append(f"Values are coloured by biological replicate ('{spec.replicate}') with the replicate means as "
+                 "large symbols; the line and error bars summarise the replicate means, and the statistics "
+                 "were calculated on them (SuperPlot; Lord et al. 2020).")
+    elif spec.replicate and averaged and kind in ("Bar", "Box", "Violin", "Scatter dot"):
+        s.append(f"The values of each biological replicate ('{spec.replicate}') were averaged within each "
+                 "condition; "
+                 + ("the bars, error bars and " if kind == "Bar" else "the centre lines, error bars and "
+                    if kind == "Scatter dot" else "")
+                 + "the statistics use these replicate means, so n is the number of replicates "
+                 "(Lord et al. 2020).")
     if stres is not None and not stres.error:
+        from .provenance import adjustment_name
+        from .core import stats as core_stats
         tests = list(dict.fromkeys(o.test for o in stres.omnibus if o.test))
         comps = list(dict.fromkeys(c.test for c in stres.comparisons if c.test))
-        adj = [a for a in dict.fromkeys(c.adjustment for c in stres.comparisons if c.adjustment not in ("", "none"))
-               if not any(str(a).split()[0] in str(t) for t in comps)]     # not already in the test's name
+        two_way = [t for t in tests if str(t).startswith("Two-way")]
+        if two_way:
+            rm = any("repeated" in str(t).lower() or "mixed" in str(t).lower() for t in two_way)
+            tests = [t for t in tests if t not in two_way]
+            tests.insert(0, f"a two-way {'repeated measures ' if rm else ''}ANOVA ('{stres.x_col}' × "
+                            f"'{stres.hue_col}', with their interaction)")
+        across = stres.settings.get("grouped_analysis") if stres.structure == "grouped" and not two_way else None
+        adjs = [a for a in dict.fromkeys(c.adjustment for c in stres.comparisons) if a not in ("", "none")]
+        across_adj = [a for a in adjs if re.search(r"Holm-Šídák|Benjamini|FDR|across", str(a))] if across else []
+        adj = [adjustment_name(a) for a in adjs if a not in across_adj
+               and not any(str(a).split()[0] in str(t) for t in comps)]     # not already in the test's name
+        adj = list(dict.fromkeys(adj))
         if stres.log_scale:
             s.append("Values were log-transformed before testing; effects are reported as ratios of geometric "
                      f"means with {ci_label(stres.alpha)}s.")
+        tests, comps = [_article(x) for x in tests], [_article(x) for x in comps]
         if tests:
             s.append(f"Groups were compared with {_join(tests)}"
                      + (f", followed by {_join(comps)}" if comps else "") + ".")
@@ -70,6 +93,22 @@ def methods(spec, result):
             s.append(f"Groups were compared with {_join(comps)}.")
         if adj:
             s.append(f"P values were adjusted for multiple comparisons ({_join(adj)}).")
+        subject = stres.settings.get("subject_col")
+        if subject and any("aired" in str(x) or "epeated" in str(x) or "Wilcoxon" in str(x) or "Friedman" in str(x)
+                           for x in tests + comps):
+            s.append(f"Values were matched by '{subject}'.")
+        if across:
+            n_cat = len({c.category for c in stres.comparisons})
+            within = " after the post-hoc correction within each category" if stres.omnibus else ""
+            s.append(f"A separate test was run in each of the {n_cat} categories of '{stres.x_col}'"
+                     + (f"; P values were then adjusted across the categories with the Holm-Šídák method{within}"
+                        if across == core_stats.GROUPED_SEPARATE_HOLM and not stres.omnibus else
+                        f"; P values were then adjusted across the {n_cat} categories (Šídák){within}"
+                        if across == core_stats.GROUPED_SEPARATE_HOLM else
+                        f"; P values of all comparisons were then adjusted for the false discovery rate "
+                        f"(Benjamini-Hochberg q values){within}"
+                        if across == core_stats.GROUPED_SEPARATE_FDR else
+                        ", without adjustment across the categories") + ".")
         s.append(f"P < {stres.alpha:g} was considered significant"
                  + (f" ({stres.settings.get('alternative', 'two-sided')})" if stres.settings.get(
                      "alternative", "two-sided") != "two-sided" else "") + ".")
@@ -111,6 +150,16 @@ def methods(spec, result):
             s.append(how)
     s.append(citation())
     return " ".join(s)
+
+
+def _article(name):
+    """'a paired t-test' for 'Paired t-test'; names of people stay as they are (Welch's t-test, Mann-Whitney)."""
+    name = str(name)
+    first = name.split(" ")[0]
+    if first in ("Paired", "Ordinary", "One-way", "Repeated", "Unpaired", "Two-way", "One-sample", "Ratio"):
+        name = name[0].lower() + name[1:]
+        return ("an " if name[0] in "aeiou" else "a ") + name
+    return name
 
 
 def _join(items):

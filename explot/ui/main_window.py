@@ -1772,16 +1772,20 @@ class MainWindow(QMainWindow):
                 "category answers its own question (e.g. gene A and gene B, day 3 and day 7), as Prism "
                 "recommends.\n"
                 "• One family for the graph: corrected within each category and then across the categories. "
-                "Strictest; fits a screen of many categories where any hit counts as a finding.\n"
+                "Strictest; fits when any single hit is the claim (\"it works in at least one\").\n"
+                "• False discovery rate: corrected within each category, then Benjamini-Hochberg q-values over "
+                "all comparisons. Fits a screen whose result is a list of hits (\"these 3 of 20 genes\").\n"
                 "• Two-way ANOVA: one model for all categories and groups, with the interaction, as GraphPad "
                 "Prism does for grouped data. Assumes equal variances.\n\n"
                 "You can change this later under Format › Statistics › Grouped data.")
             keep = box.addButton("Each category on its own", QMessageBox.AcceptRole)
             one = box.addButton("One family for the graph", QMessageBox.ActionRole)
+            fdr = box.addButton("False discovery rate", QMessageBox.ActionRole)
             two = box.addButton("Two-way ANOVA", QMessageBox.ActionRole)
             box.setDefaultButton(keep)
             box.exec()
-            choice = {one: st.GROUPED_SEPARATE_HOLM, two: st.GROUPED_TWO_WAY}.get(box.clickedButton())
+            choice = {one: st.GROUPED_SEPARATE_HOLM, fdr: st.GROUPED_SEPARATE_FDR,
+                      two: st.GROUPED_TWO_WAY}.get(box.clickedButton())
             self.mark_dirty()
             if choice:
                 sp.apply({"grouped_analysis": choice})

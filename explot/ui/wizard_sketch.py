@@ -54,7 +54,7 @@ class GraphSketch(QWidget):
         """focus: replicates | paired | compare | grouped | family | values | summary; paired, compare
         ('all' | 'control' | 'selected'), control (group name), analysis ('own' | 'graph' | 'two_way'),
         superplot, ranks, log (fold changes: a log axis), warn ({category or None: text}), family_method (the
-        correction within a family)."""
+        correction within a family), fdr (the correction across the categories is the false discovery rate)."""
         self.state = state
         self.update()
         super().show()
@@ -378,9 +378,12 @@ class GraphSketch(QWidget):
             outer = QRectF(cat_rect(0).left() - 6, area.top() - 22, cat_rect(len(cats) - 1).right()
                            - cat_rect(0).left() + 12, cat_rect(0).bottom() - area.top() + 28)
             self._dashed_box(p, outer, self._across, 1.6)
-            how = "Holm-Šídák" if m == 1 else "Šídák"
-            self._text(p, QRectF(outer.left(), outer.top() + 2, outer.width(), 14),
-                       f"then corrected across the {n} categories ({how})", self._across, size=9, bold=True)
+            if self.state.get("fdr"):
+                label = f"then the false discovery rate across the {n} categories (Benjamini-Hochberg)"
+            else:
+                label = f"then corrected across the {n} categories ({'Holm-Šídák' if m == 1 else 'Šídák'})"
+            self._text(p, QRectF(outer.left(), outer.top() + 2, outer.width(), 14), label, self._across,
+                       size=9, bold=True)
         elif grouped:
             self._text(p, QRectF(area.left(), area.top() - 40, area.width(), 16),
                        "each category's test stands on its own" if m == 1 else

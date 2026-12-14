@@ -86,6 +86,31 @@ def _frame(d):
     return df.reset_index(drop=True)
 
 
+def _grouped_analysis(old, df, columns, notes):
+    """The correction across categories that reproduces what the old version computed. ExPlot 0.8's
+    "corrected across categories" adjusted only the two-group t-tests across categories (post-hoc tests of 3 or
+    more groups stayed within their category); versions before 0.8 never corrected across categories."""
+    from .core import stats as core_stats
+    old = str(old or "")
+    if old.startswith("Two-way"):                      # 0.8: "Two-way ANOVA + Šídák multiple comparisons"
+        return core_stats.GROUPED_TWO_WAY
+    if "Holm" not in old and "corrected across" not in old:
+        return core_stats.GROUPED_SEPARATE_RAW          # "(uncorrected)", or before 0.8: never corrected
+    x, hue = columns.get("x"), columns.get("group")
+    sizes = []
+    if x in df.columns and hue in df.columns:
+        sizes = df.dropna(subset=[x, hue]).groupby(x)[hue].nunique().tolist()
+    if sizes and min(sizes) >= 3:
+        notes.append("Statistics: ExPlot 0.8 corrected only two-group tests across categories, so the post-hoc "
+                     "tests here are corrected within each category, as before (Statistics › Grouped data).")
+        return core_stats.GROUPED_SEPARATE_RAW
+    if sizes and max(sizes) >= 3:
+        notes.append("Statistics: ExPlot 0.8 corrected only the two-group tests across categories; now all "
+                     "comparisons are corrected across categories (Holm-Šídák), so some p-values of the "
+                     "categories with 3 or more groups are larger than before (Statistics › Grouped data).")
+    return core_stats.GROUPED_SEPARATE_HOLM
+
+
 def load(path):
     """Returns (book, state, source, notes)."""
     with open(path, encoding="utf-8") as f:
@@ -217,6 +242,16 @@ def load(path):
     renames = s.get("x_axis_renames") or emb.get("xaxis_renames") or {}
     order = s.get("x_axis_order") or emb.get("xaxis_order") or []
     hidden = emb.get("excluded_x_values") or []
+    xc = columns.get("x")
+    if not order and kind in ("Bar", "Box", "Violin") and not graph.get("horizontal") and xc in df.columns:
+        # ExPlot 0.8 drew these categories sorted as text unless an order was set (ExPlot 1.0 keeps the sheet's
+        # order): keep the old graph's look
+        levels = [v for v in pd.unique(df[xc]) if not pd.isna(v)]
+        nums = pd.to_numeric(pd.Series(levels, dtype=object), errors="coerce")
+        order = ([v for _, v in sorted(zip(nums.tolist(), levels), key=lambda p: p[0])] if nums.notna().all()
+                 else sorted(levels, key=str))
+        if [str(v) for v in order] == [str(v) for v in levels]:
+            order = []                  # already in that order: nothing to store
     if renames or order or hidden:
         graph["categories"] = {"x": {"order": [str(o) for o in order], "hidden": [str(h) for h in hidden],
                                      "rename": {str(k): str(v) for k, v in renames.items()}}}
@@ -228,8 +263,7 @@ def load(path):
                      ("grouped_analysis", "grouped_analysis")):
         if st.get(old):
             stats[new] = st[old]
-    # ExPlot 0.8 corrected across categories by default; 1.0 treats each category on its own by default
-    stats.setdefault("grouped_analysis", "Separate tests per category, corrected across categories")
+    stats["grouped_analysis"] = _grouped_analysis(st.get("grouped_analysis"), df, columns, notes)
     if st.get("ttest_alternative"):
         stats["alternative"] = st["ttest_alternative"]
     if _num(st.get("alpha_level")):

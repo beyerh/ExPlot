@@ -339,6 +339,46 @@ def long_data(df, spec):
     return data, spec.x, value, hue
 
 
+def left_out(df, spec, data, value, hue):
+    """Notes on values the graph and the statistics leave out: text in a number column, infinities, rows
+    without a category or group, and values a log axis cannot show."""
+    notes = []
+    errs = {spec.error_col, *spec.error_cols.values()} - {""}
+    ys = [c for c in spec.y if c in df.columns and (c not in errs or len(spec.y) == 1)]
+    texts, n_text, n_inf = [], 0, 0
+    for c in ys:
+        raw = df[c]
+        num = pd.to_numeric(raw, errors="coerce")
+        bad = num.isna() & raw.notna() & (raw.astype(str).str.strip() != "")
+        n_text += int(bad.sum())
+        texts += [str(x) for x in raw[bad].unique()[:4]]
+        n_inf += int(np.isinf(num.to_numpy(float)).sum())
+    if n_text:
+        shown = ", ".join(f"'{x}'" for x in list(dict.fromkeys(texts))[:4])
+        notes.append(f"{n_text} cell{'s' if n_text != 1 else ''} in the value column{'s' if len(ys) > 1 else ''} "
+                     f"{'are' if n_text != 1 else 'is'} not a number ({shown}) and {'are' if n_text != 1 else 'is'} "
+                     "left out of the graph and the statistics.")
+    if n_inf:
+        notes.append(f"{n_inf} infinite value{'s are' if n_inf != 1 else ' is'} left out of the graph and the "
+                     "statistics.")
+    keys = [k for k in (spec.x, hue if hue and hue in df.columns else None) if k and k in df.columns]
+    if keys and len(ys) == 1:
+        has_value = pd.to_numeric(df[ys[0]], errors="coerce").notna()
+        no_label = df[keys].isna().any(axis=1) & has_value
+        if no_label.any():
+            k = int(no_label.sum())
+            notes.append(f"{k} value{'s have' if k != 1 else ' has'} no {' or '.join(repr(c) for c in keys)} "
+                         "and " + ("are" if k != 1 else "is") + " left out.")
+    if spec.log_y and spec.kind in CATEGORICAL + ("XY", "XY two Y axes"):
+        v = pd.to_numeric(data[value], errors="coerce").to_numpy(float)
+        k = int((v[np.isfinite(v)] <= 0).sum())
+        if k:
+            notes.append(f"{k} value{'s' if k != 1 else ''} ≤ 0 cannot be shown on the logarithmic Y axis; "
+                         "means, error bars and statistics still include "
+                         + ("them." if k != 1 else "it."))
+    return notes
+
+
 def bounds(v, kind, center="Mean"):
     """(centre, low, high) of values ``v`` for the error kind; low = high = centre without error."""
     v = np.asarray(v, float)
@@ -912,7 +952,8 @@ def _categorical(ax, data, x, value, hue, spec, order, hue_order):
                 * 0.8 / n_hue
             fill = min(fill, max(0.3, 1 - MIN_BAR_GAP_PT / max(slot_pt, 1e-6)))
         bar_w = (0.8 if not hue else 0.8 / n_hue) * fill     # one bar, in category units
-        sns.barplot(**common, errorbar=None, edgecolor=_OUTLINE_RGB.get(spec.outline, "none"),
+        # with technical replicates the bar is the mean of the replicate means, as the test compares
+        sns.barplot(**{**common, "data": _summary(data)}, errorbar=None, edgecolor=_OUTLINE_RGB.get(spec.outline, "none"),
                     linewidth=lw if spec.outline in _OUTLINE_RGB else 0, width=0.8,
                     estimator="median" if spec.center == "Median" else "mean")
         for patch in _real(ax).patches:
@@ -974,10 +1015,10 @@ def _categorical(ax, data, x, value, hue, spec, order, hue_order):
             np.random.set_state(saved)
     if kind == "Scatter dot":
         w = 0.25 / max(n_hue, 1) * (2 if not hue else 1.6)
-        for xc, _, _, v in _cells(data, x, value, hue, order, hue_order):
+        for xc, cat, h, v in _cells(data, x, value, hue, order, hue_order):
             if not len(v):
                 continue
-            c, lo, hi = bounds(v, spec.error, spec.center)
+            c, lo, hi = _cell_bounds(data, x, hue, cat, h, v, spec)
             ax.hlines(c, xc - w, xc + w, color="black", linewidth=lw * 1.6, zorder=4)
             if hi > lo:
                 ax.vlines(xc, lo, hi, color="black", linewidth=lw, zorder=4)
@@ -1133,10 +1174,23 @@ def _given_error(data, x, hue, cat, h, v):
     return float(abs(e.iloc[0])) if len(e) else None
 
 
+REPLICATE_MEANS = "explot_replicate_means"     # data.attrs: one value per replicate and condition
+
+
+def _summary(data):
+    """The values the bars and error bars summarise: the replicate means when a replicate has several values
+    in a condition (technical replicates: the test compares these means), else the values themselves."""
+    return data.attrs.get(REPLICATE_MEANS, data)
+
+
 def _cell_bounds(data, x, hue, cat, h, v, spec):
     e = _given_error(data, x, hue, cat, h, v)
     if e is not None:
         return float(v[0]), float(v[0]) - e, float(v[0]) + e
+    s = _summary(data)
+    if s is not data:
+        sel = (s[x] == cat) if h is None else (s[x] == cat) & (s[hue] == h)
+        v = s.loc[sel, [c for c in s.columns if c not in (x, hue)][-1]].to_numpy(float)
     return bounds(v, spec.error, spec.center)
 
 
@@ -1147,8 +1201,10 @@ def _error_bars(ax, data, x, value, hue, order, hue_order, spec, cap, colours=No
         given = _given_error(data, x, hue, cat, h, v)
         if len(v) < 2 and given is None:
             continue
-        col = (colours or {}).get(h if hue else cat, "black") if spec.error_colour == "Group colour" else "black"
         c, lo, hi = _cell_bounds(data, x, hue, cat, h, v, spec)
+        if hi <= lo and given is None:          # one replicate: no error to show
+            continue
+        col = (colours or {}).get(h if hue else cat, "black") if spec.error_colour == "Group colour" else "black"
         if spec.kind == "Bar" and spec.error_up:     # ExPlot: upward only, the bar shows the rest
             lo = c
         ax.errorbar([xc], [c], yerr=[[c - lo], [hi - c]], fmt="none", ecolor=col, elinewidth=spec.line_width,
@@ -1951,6 +2007,7 @@ def render(df, spec, fig, models=None, placement=None):
     if spec.kind in OWN_DATA:
         return _own_kind(fig, ax, df, spec, result, placement)
     data, x, value, hue = long_data(df, spec)
+    result.notes += left_out(df, spec, data, value, hue)
     result.grouped = bool(hue) or spec.kind in ("XY two Y axes", "Heatmap")
     if spec.y_transform != "None" or spec.normalize != "None":
         data, label, result.notes = transform.apply(
@@ -2002,10 +2059,12 @@ def render(df, spec, fig, models=None, placement=None):
             result.grouped = True
             settings = {**settings, "subject_col": spec.replicate}
         else:
-            result.groups = _categorical(ax, data, x, value, hue, spec, order, hue_order)
             pooled = replicate_means(data, x, value, hue, spec.replicate)
             if pooled is not None:
                 stats_data = pooled[0]
+                data = data.copy()
+                data.attrs[REPLICATE_MEANS] = pooled[0][[c for c in pooled[0].columns if c != spec.replicate]]
+            result.groups = _categorical(ax, data, x, value, hue, spec, order, hue_order)
             if spec.replicate and spec.replicate in data.columns and spec.replicate not in (x, value, hue) and (
                     settings.get("test_type") in st.PAIRED_TWO_SAMPLE
                     or settings.get("anova_type") in st.REPEATED_OMNIBUS
@@ -2057,7 +2116,9 @@ def render(df, spec, fig, models=None, placement=None):
                 f"use the mean of each replicate (one value per '{spec.replicate}' and condition; n = number of "
                 f"replicates, {pooled[2]} in all). Testing every value would treat repeated measurements of "
                 "one replicate as independent and make p values too small (pseudoreplication; Lord et al. "
-                "2020). The graph still shows all values."))
+                "2020). "
+                + ("The bars and error bars show these replicate means too, so they match the test; the points "
+                   "are all values." if spec.kind in ("Bar", "Scatter dot") else "The graph shows all values.")))
         if spec.y_max is not None:     # the user's limit wins over room for brackets
             ax.set_ylim(top=spec.y_max)
         ax = real_ax

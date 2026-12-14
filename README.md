@@ -171,8 +171,12 @@ heatmap, contingency table, Kaplan–Meier survival and estimation plots.
 - Post-hoc tests: Tukey, Games-Howell, Tamhane's T2, Scheffé, Dunn, Conover, Nemenyi; Dunnett for
   each vs control
 - Comparisons: all pairs, each vs control, or only the pairs you choose
-- Grouped data: separate tests per category, each category on its own (default) or corrected across
-  categories (suggested for screens of 5 or more categories), or two-way ANOVA with Šídák
+- Grouped data: separate tests per category, each category on its own (default), corrected across
+  categories for the family-wise error (Holm-Šídák: any single hit is the claim) or for the false
+  discovery rate (Benjamini-Hochberg q-values: a list of hits, as in a screen), or two-way ANOVA with
+  Šídák; the Test wizard helps choose by the conclusion you draw
+- Technical replicates: with a Replicate column, the bars, error bars and tests use the replicate means
+  (n = biological replicates); the points still show every value
 - Log scale for values that change by factors (concentrations, reporter activities, expression, counts):
   every test of means runs on the logarithms and reports fold changes (ratios of geometric means with
   CIs); ExPlot suggests it when the SD grows with the mean, and checks what is left after the transform

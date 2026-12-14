@@ -345,6 +345,42 @@ def test_bottom_and_inside_legends_keep_the_plot_area():
         assert np.allclose([bb.width * res.size[0], bb.height * res.size[1]], [1.5, 1.5])
 
 
+def test_old_explot_project_keeps_its_statistics_and_order():
+    """0.8 corrected only two-group tests across categories, versions before never; 0.8 sorted bar categories."""
+    from explot import legacy
+    from explot.core import stats as core_stats
+
+    def project(groups, grouped=None, xs=("b", "a", "c")):
+        rows = [(x, g, float(i)) for x in xs for g in groups for i in range(4)]
+        d = {"plot_kind": "bar", "columns": {"x_axis": "c", "group": "g", "y_axis": ["v"]},
+             "embedded_data": {"raw_dataframe": {k: {str(i): r[j] for i, r in enumerate(rows)}
+                                                 for j, k in enumerate("cgv")}},
+             "statistics": {"use_stats": True, **({"grouped_analysis": grouped} if grouped else {})}}
+        with tempfile.TemporaryDirectory() as dd:
+            p = os.path.join(dd, "old.explt")
+            with open(p, "w") as f:
+                json.dump(d, f)
+            _, state, _, notes = legacy.load(p)
+        sh = next(iter(state["sheets"].values()))
+        return sh, notes
+
+    holm = "Separate tests per category (Holm-Šídák across categories)"
+    sh, _ = project(["x", "y"], holm)
+    assert sh["stats"]["grouped_analysis"] == core_stats.GROUPED_SEPARATE_HOLM
+    assert sh["graph"]["categories"]["x"]["order"] == ["a", "b", "c"]
+    sh, notes = project(["x", "y", "z"], holm)
+    assert sh["stats"]["grouped_analysis"] == core_stats.GROUPED_SEPARATE_RAW and any("0.8" in n for n in notes)
+    sh, _ = project(["x", "y"])            # before 0.8: no setting, never corrected
+    assert sh["stats"]["grouped_analysis"] == core_stats.GROUPED_SEPARATE_RAW
+    sh, _ = project(["x", "y"], "Two-way ANOVA + Šídák multiple comparisons")
+    assert sh["stats"]["grouped_analysis"] == core_stats.GROUPED_TWO_WAY
+    sh, _ = project(["x", "y"], "Separate tests per category (uncorrected)", xs=(10, 5, 20))
+    assert sh["stats"]["grouped_analysis"] == core_stats.GROUPED_SEPARATE_RAW
+    assert sh["graph"]["categories"]["x"]["order"] == ["5", "10", "20"]
+    sh, _ = project(["x", "y"], holm, xs=("a", "b"))
+    assert "categories" not in sh["graph"]          # already in order: nothing stored
+
+
 def test_old_explot_project_opens():
     from explot import legacy
     old = {"version": "0.8.2", "sheet": "S", "plot_kind": "box",

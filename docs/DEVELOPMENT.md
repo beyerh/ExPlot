@@ -122,7 +122,11 @@ panels and changes a list or number only after you clicked it.
   `project_state()["plates"]` (plates as JSON and one analysis spec per plate id). The sheet it makes is
   replaced through `MainWindow.put_sheet`, so the sheet's graphs keep their settings.
 - `tests/`: `.venv/bin/python tests/test_app.py` (and test_stats / test_fitting / test_dataio /
-  test_guess / test_results_view / test_editing / test_updates / test_plates). `python run.py --self-test` opens
+  test_guess / test_results_view / test_editing / test_updates / test_plates / test_advice / test_settings).
+  `test_drawing` checks every drawn value (bars, error bars, quartiles, whiskers, bands, survival steps) against
+  an independent computation; `test_guidance` checks that the methods text names what ran and that one-click
+  hints change the analysis and stay applied; `test_robustness` runs every graph type and test option on messy
+  sheets (text, infinities, constant groups, n = 1, log axes with zeros, 50 categories, 20,000 rows). `python run.py --self-test` opens
   the example data, draws every sheet, saves and reopens a project and exports a graph.
 - `explot/provenance.py`: which package function computes each test (shown in Statistical Details, the
   exported tables, the methods text and the reports of contingency, survival and fits) and the package
