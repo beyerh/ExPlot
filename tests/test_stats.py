@@ -295,9 +295,15 @@ TWO_WAY = pd.DataFrame({
 TW = {"grouped_analysis": es.GROUPED_TWO_WAY}
 
 
-def test_default_grouped_is_welch_per_category_holm_sidak():
+def test_default_grouped_is_welch_per_category_each_on_its_own():
     from statsmodels.stats.multitest import multipletests
-    res = es.calculate_statistics(TWO_WAY, "cat", "val", "grp")
+    own = es.calculate_statistics(TWO_WAY, "cat", "val", "grp")
+    for c in own.comparisons:                      # default: each category its own family, no correction across
+        close(c.p_value, st.ttest_ind(TWO_WAY.val[(TWO_WAY.cat == c.category) & (TWO_WAY.grp == "Ctrl")],
+                                      TWO_WAY.val[(TWO_WAY.cat == c.category) & (TWO_WAY.grp == "Trt")],
+                                      equal_var=False).pvalue)
+    res = es.calculate_statistics(TWO_WAY, "cat", "val", "grp",
+                                  settings={"grouped_analysis": es.GROUPED_SEPARATE_HOLM})
     raw = [st.ttest_ind(TWO_WAY.val[(TWO_WAY.cat == c) & (TWO_WAY.grp == "Ctrl")],
                         TWO_WAY.val[(TWO_WAY.cat == c) & (TWO_WAY.grp == "Trt")], equal_var=False).pvalue
            for c in "XYZ"]
@@ -436,6 +442,420 @@ def test_paired_posthoc_after_rm_anova():
     one = run(long_df(A=A, B=B, C=C), anova_type="One-way ANOVA", posthoc_type=es.PAIRED_POSTHOC)
     assert "repeated measures" in one.comparisons[0].error
 
+
+def test_outliers_grubbs_and_rout():
+    import numpy as np
+    from explot.core import outliers as O
+    # published two-sided critical values (alpha 0.05)
+    for n, g in ((3, 1.153), (10, 2.290), (20, 2.709), (50, 3.128)):
+        assert abs(O.grubbs_critical(n) - g) < 0.002, n
+    assert abs(O.grubbs_p(O.grubbs_critical(10), 10) - 0.05) < 1e-6
+    v = [10, 11, 9.5, 10.4, 10.1, 30]
+    assert [i for i, *_ in O.grubbs(v)] == [5] and [i for i, *_ in O.rout(v)] == [5]
+    assert [i for i, *_ in O.rout([10, 11, 9.5, float("nan"), 10.4, 10.1, 30])] == [6]   # positions kept
+    two = [10, 10.5, 9.8, 10.2, 9.9, 10.1, 10.3, 9.7, 25, 26]
+    assert {i for i, *_ in O.rout(two)} == {8, 9}           # ROUT is not masked by a second outlier
+    rng = np.random.default_rng(5)
+    false = np.mean([bool(O.rout(rng.normal(size=12))) for _ in range(1500)])
+    assert false < 0.04, false                               # Gaussian data: rarely any outlier at Q = 1 %
+
+
+def test_two_way_repeated_measures_anova():
+    rng = np.random.default_rng(2)
+    rows = []
+    times = ["d0", "d3", "d7", "d14"]
+    for g, eff in (("WT", 0), ("KO", 3)):
+        for k in range(5):
+            u = rng.normal(0, 2)
+            for i, t in enumerate(times):
+                rows.append((g, f"{g}{k}", t, 10 + i * eff * 0.5 + i + u + rng.normal(0, 1.0 + 0.5 * i)))
+    df = pd.DataFrame(rows, columns=["g", "s", "t", "y"])
+    # textbook split-plot sums of squares
+    Y = {g: df[df.g == g].pivot(index="s", columns="t", values="y")[times].to_numpy() for g in ("WT", "KO")}
+    a, n, k = 4, 5, 2
+    G = np.mean([Y[g] for g in Y])
+    gm = {g: Y[g].mean() for g in Y}
+    tm = np.vstack(list(Y.values())).mean(axis=0)
+    ss_b = n * a * sum((gm[g] - G) ** 2 for g in Y)
+    ss_sb = a * sum(((Y[g].mean(axis=1) - gm[g]) ** 2).sum() for g in Y)
+    ss_t = n * k * ((tm - G) ** 2).sum()
+    ss_tg = n * sum(((Y[g].mean(axis=0) - gm[g] - tm + G) ** 2).sum() for g in Y)
+    ss_e = sum(((Y[g] - G) ** 2).sum() for g in Y) - ss_b - ss_sb - ss_t - ss_tg
+    want = [(ss_tg / 3) / (ss_e / 24), (ss_t / 3) / (ss_e / 24), ss_b / (ss_sb / 8)]
+    r = es.calculate_statistics(df, "t", "y", "g", settings={"grouped_analysis": es.GROUPED_TWO_WAY_RM,
+                                                              "subject_col": "s"})
+    got = [o.statistic for o in r.omnibus]
+    assert np.allclose(got, want), (got, want)
+    assert 1 / 3 <= r.omnibus[0].df1 / 3 <= 1 and len(r.comparisons) == 4
+    # a subject missing a time point keeps its other values: mixed-effects model
+    r2 = es.calculate_statistics(df.drop(index=[1]), "t", "y", "g",
+                                 settings={"grouped_analysis": es.GROUPED_TWO_WAY_RM, "subject_col": "s"})
+    assert r2.omnibus[0].test.startswith("Mixed-effects model") and r2.omnibus[0].n_total == len(df) - 1
+    assert any("mixed-effects model" in n for n in r2.notes)
+    # no subject column: a clear message
+    r3 = es.calculate_statistics(df, "t", "y", "g", settings={"grouped_analysis": es.GROUPED_TWO_WAY_RM})
+    assert "Replicate" in r3.omnibus[0].error
+
+
+def test_tests_from_mean_sd_n_equal_raw_data_tests():
+    from explot.core import summary_stats as S
+    rng = np.random.default_rng(4)
+    raw = {"A": rng.normal(10, 2, 6), "B": rng.normal(13, 3, 8), "C": rng.normal(10.5, 1, 5)}
+
+    def summ(sem=False):
+        return [(k, v.mean(), v.std(ddof=1) / (np.sqrt(len(v)) if sem else 1), len(v), sem) for k, v in raw.items()]
+    o, rows = S.compare(summ())
+    assert np.isclose(o["F"], st.f_oneway(*raw.values()).statistic)
+    tk = st.tukey_hsd(*raw.values())
+    assert np.allclose([r["P"] for r in rows], [tk.pvalue[i, j] for i, j in ((0, 1), (0, 2), (1, 2))])
+    assert np.isclose(rows[0]["CI low"], tk.confidence_interval().low[0, 1])
+    assert np.isclose(S.compare(summ(True))[0]["F"], o["F"])
+    _, r2 = S.compare(summ()[:2])
+    assert np.isclose(r2[0]["P"], st.ttest_ind(raw["A"], raw["B"]).pvalue)
+    _, r3 = S.compare(summ()[:2], welch=True)
+    assert np.isclose(r3[0]["P"], st.ttest_ind(raw["A"], raw["B"], equal_var=False).pvalue)
+    ow, rw = S.compare(summ(), welch=True)
+    gh = es._games_howell(list(raw.values()))
+    assert np.allclose([r["P"] for r in rw], [gh[k]["p_value"] for k in ((0, 1), (0, 2), (1, 2))])
+    from statsmodels.stats.oneway import anova_oneway
+    assert np.isclose(ow["P"], anova_oneway(list(raw.values()), use_var="unequal").pvalue)
+
+
+def test_one_sample_vs_fixed_value_and_wilcoxon():
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame({"c": np.repeat(["Ctrl", "A", "B"], 6),
+                       "v": np.r_[rng.normal(100, 5, 6), rng.normal(130, 8, 6), rng.normal(101, 6, 6)]})
+    r = es.one_sample_vs_reference(df, "c", "v", None, 100.0)
+    raw = [st.ttest_1samp(df.v[df.c == c], 100).pvalue for c in ("Ctrl", "A", "B")]
+    assert np.allclose([c.p_unadjusted for c in r.comparisons], raw)
+    p_sorted = sorted(raw)
+    assert np.isclose(min(c.p_value for c in r.comparisons), 1 - (1 - p_sorted[0]) ** 3)     # Holm-Šídák
+    w = es.one_sample_vs_reference(df, "c", "v", None, 100.0, test="Wilcoxon signed-rank test (non-parametric)")
+    assert np.isclose(w.comparisons[1].p_unadjusted, st.wilcoxon(df.v[df.c == "A"] - 100).pvalue)
+
+
+def test_every_test_names_how_it_was_computed():
+    """Each test name the statistics can produce maps to a package function or to ExPlot's own code."""
+    from explot import provenance
+    rng = np.random.default_rng(0)
+    one = pd.DataFrame({"s": np.tile(range(6), 4), "g": np.repeat(list("ABCD"), 6), "v": rng.lognormal(2, .3, 24)})
+    two = one[one.g.isin(["A", "B"])]
+    grp = pd.DataFrame({"s": np.tile(range(5), 9), "x": np.repeat(["X", "Y", "Z"], 15),
+                        "h": np.tile(np.repeat(["C", "T1", "T2"], 5), 3), "v": rng.lognormal(2, .3, 45)})
+    results = [es.calculate_statistics(two, "g", "v", settings={"test_type": t, "subject_col": "s"})
+               for t in es.TTEST_OPTIONS]
+    for a in es.ANOVA_OPTIONS:
+        for ph in es.POSTHOC_OPTIONS + [es.PAIRED_POSTHOC]:
+            for cm in (es.COMPARE_ALL, es.COMPARE_CONTROL):
+                results.append(es.calculate_statistics(one, "g", "v", settings={
+                    "anova_type": a, "posthoc_type": ph, "subject_col": "s", "comparisons": cm, "control": "A"}))
+    for ga in es.GROUPED_OPTIONS:
+        for cm in (es.COMPARE_ALL, es.COMPARE_CONTROL):
+            results.append(es.calculate_statistics(grp, "x", "v", "h", settings={
+                "grouped_analysis": ga, "subject_col": "s", "comparisons": cm, "control": "C"}))
+    results += [es.one_sample_vs_reference(one, "g", "v", None, 7.0, test=t) for t in es.ONE_SAMPLE_TESTS]
+    names = {t for r in results for t in r.tests_run}
+    missing = sorted(t for t in names if not provenance.source(t))
+    assert not missing, missing
+    assert len(names) >= 25, names
+    v = provenance.versions()
+    assert {"ExPlot", "Python", "SciPy", "statsmodels", "scikit-posthocs", "NumPy"} <= set(v), v
+    assert "statsmodels" in results[0].report() or "scipy.stats" in results[0].report()
+
+
+def test_rank_tests_with_ties_and_tiny_samples():
+    """Exact P values with ties as GraphPad Prism 9.5 computes them (two-sided: at least as far from the
+    expected rank sum; R doubles the smaller tail instead), and the widest Hodges-Lehmann CI with its own
+    level where no 95% CI exists (as Prism)."""
+    a, b = [21, 24, 21, 21, 20, 19, 19, 16], [21, 23, 21, 24, 25, 20, 22, 21]
+    assert abs(es.mann_whitney(a, b).pvalue - 0.06495726495726496) < 1e-12      # symmetric here: R agrees
+    a, b = [1, 2.5, 3.1, 4.2, 5.0, 2.5], [4.2, 5.0, 6.3, 7.1, 5.0, 8.8, 9.0]
+    assert abs(es.mann_whitney(a, b).pvalue - 0.0058275058) < 1e-10              # Prism 9.5 (R: 0.0081585)
+    v = np.array([94, 155, 118, 82, 148, 91, 106, 91, 145, 121, 89, 125, 114, 118, 128.]) - 100
+    assert abs(es.wilcoxon_signed_rank(v).pvalue - 0.02655029) < 1e-8           # R 4.6: wilcox.test(v, mu=100)
+    d = pd.DataFrame({"g": ["A"] * 3 + ["B"] * 3, "v": [1.0, 2.5, 3.1, 4.2, 5.0, 6.3]})
+    r = es.calculate_statistics(d, "g", "v", settings={"test_type": "Mann-Whitney U test (non-parametric)"})
+    c = r.comparisons[0]
+    assert (c.ci_low, c.ci_high) == (-5.3, -1.1)                              # Prism: 90.00% CI, min to max
+    assert any("a 90.0% CI" in n for n in r.notes), r.notes
+
+
+def test_wilcoxon_zero_differences_and_reported_ci_level():
+    """Zeros dropped (Wilcoxon, default) or ranked then dropped (Pratt; R 4.6 values); the exact level of the
+    Hodges-Lehmann CI is reported, as Prism does."""
+    d = np.array([0, 0, 1.5, -0.5, 2, 2, 3.1, 0.7, 1.5, -1.2, 2.4, 0.9])
+    assert abs(es.wilcoxon_signed_rank(d, zeros=es.ZEROS_PRATT).pvalue - 0.02148438) < 1e-8      # R 4.6
+    assert abs(es.wilcoxon_signed_rank(d).pvalue - es.wilcoxon_signed_rank(d[d != 0]).pvalue) < 1e-15
+    est, lo, hi, lev = es.hodges_lehmann_two(np.arange(6.0), np.arange(5.0) + 2.5, with_level=True)
+    assert lo <= est <= hi and 0.95 <= lev < 0.99
+    df = pd.DataFrame({"g": ["A"] * 6 + ["B"] * 6, "v": [1, 2.2, 3.1, 4.5, 5.2, 6.9, 3.3, 4.1, 5.7, 6.2, 7.4, 8.8]})
+    r = es.calculate_statistics(df, "g", "v", settings={"test_type": "Mann-Whitney U test (non-parametric)"})
+    assert any("exact level is" in n for n in r.notes), r.notes
+
+
+def test_wilcoxon_paired_decimals_keep_their_ties():
+    """Paired decimals: b − a must not split equal differences by floating-point noise (10.3 − 10.1 vs
+    5.2 − 5.0). P values from GraphPad Prism 9.5 (exact, zeros ignored / Pratt)."""
+    a = [8.3, 10.1, 9.6, 9.0, 10.3, 9.3, 11.7, 10.5, 9.2, 12.5, 10.2, 13.8]
+    b = [10.3, 10.1, 11.6, 8.0, 10.3, 7.3, 13.7, 10.0, 9.2, 11.5, 10.7, 12.8]
+    assert abs(es.wilcoxon_signed_rank(b, a).pvalue - 0.9140625) < 1e-9
+    assert abs(es.wilcoxon_signed_rank(b, a, zeros=es.ZEROS_PRATT).pvalue - 1.0) < 1e-9
+    a = [10.7, 6.8, 9.2, 9.1, 13.8, 11.2, 10.4, 8.5, 7.0, 9.4, 9.4, 10.9, 5.4, 12.1, 9.4, 10.2, 14.1, 7.7, 12.0,
+         12.6, 9.8, 9.0, 8.7, 14.0, 9.1, 12.9, 14.7, 8.2, 7.0, 11.7]
+    b = [12.2, 6.8, 9.2, 9.1, 13.8, 11.2, 8.9, 8.0, 4.5, 12.4, 10.9, 10.9, 4.9, 11.1, 9.4, 10.2, 12.1, 8.2, 14.0,
+         12.6, 10.3, 10.5, 8.7, 15.0, 9.1, 12.9, 14.7, 9.2, 8.5, 11.2]
+    assert abs(es.wilcoxon_signed_rank(b, a).pvalue - 0.3814544678) < 1e-9
+    assert abs(es.wilcoxon_signed_rank(b, a, zeros=es.ZEROS_PRATT).pvalue - 0.4159698486) < 1e-9
+    # one-sample against a reference value goes through the same differences
+    v = np.array([10.3, 10.1, 9.9, 10.2, 10.1, 9.7])
+    assert np.array_equal(es.paired_differences(v, 10.1) == 0, np.isclose(v, 10.1))
+
+
+def test_two_way_comparisons_agree_with_prism():
+    """Grouped data, two-way ANOVA, comparisons within each category (unequal n). Tukey and Šídák P from GraphPad
+    Prism 9.5; Dunnett from R mvtnorm's exact integral (Prism's own Dunnett P is up to 4 % off with unequal n)."""
+    df = pd.read_csv(os.path.join(os.path.dirname(__file__), "reference_r", "round2", "data", "tw05.csv"))
+    cats, grps = sorted(df.cat.unique()), sorted(df.grp.unique())
+
+    def run(**s):
+        s["grouped_analysis"] = es.GROUPED_TWO_WAY
+        res = es.calculate_statistics(df, "cat", "v", hue_col="grp", settings=s, x_order=cats, hue_order=grps)
+        return {(c.category, c.group1, c.group2): c for c in res.comparisons}
+    c1 = cats[0]
+    tuk = run(two_way_family=es.FAMILY_CATEGORY)
+    assert np.isclose(tuk[(c1, "G1", "G2")].p_value, 0.0003769818, rtol=1e-4)
+    assert np.isclose(tuk[(c1, "G1", "G3")].p_value, 0.7872209820, rtol=1e-4)
+    assert np.isclose(tuk[(c1, "G1", "G2")].ci_low, 1.548085710, atol=1e-6)
+    sid = run(two_way_family=es.FAMILY_GRAPH, comparisons=es.COMPARE_SELECTED,
+              pairs=[["G1", "G2"], ["G1", "G3"], ["G2", "G3"]])
+    assert np.isclose(sid[(c1, "G1", "G2")].p_value, 0.0011680005, rtol=1e-5)
+    assert np.isclose(sid[(c1, "G1", "G2")].ci_high, 6.339523462, atol=1e-6)
+    dun = run(two_way_family=es.FAMILY_CATEGORY, comparisons=es.COMPARE_CONTROL, control="G1")
+    assert np.isclose(dun[(c1, "G1", "G2")].p_value, 0.0002490446, rtol=1e-6)
+
+
+def test_simulation_round_fixes():
+    """Fixes from the simulation round (thousands of data sets with known truth, n = 3-6)."""
+    # CIs follow the significance level, so they agree with the p-values
+    rng = np.random.default_rng(5)
+    df = pd.DataFrame({"g": np.repeat(list("AB"), 5), "v": rng.normal(0, 1, 10)})
+    c = es.calculate_statistics(df, "g", "v", settings={"alpha_level": 0.01}).comparisons[0]
+    a, b = df.v[:5].to_numpy(), df.v[5:].to_numpy()
+    ci = st.ttest_ind(a, b, equal_var=False).confidence_interval(0.99)
+    assert np.isclose(c.ci_low, ci.low) and np.isclose(c.ci_high, ci.high)
+    assert es.ci_label(0.01) == "99% CI" and es.ci_label(0.05) == "95% CI"
+    # a missing p stays missing
+    assert np.isnan(es._sidak(float("nan"), 3))
+    # Spearman: exact p up to 9 pairs (R cor.test, exact = TRUE)
+    assert np.isclose(es.spearman([1, 3, 2, 5, 4, 6], [2, 1, 4, 3, 6, 5])[1], 0.3555556, atol=1e-7)
+    assert np.isclose(es.spearman([1, 2, 3, 4, 5], [2, 1, 4, 5, 3])[1], 0.35, atol=1e-9)
+    assert np.isclose(es.spearman(range(9), [3, 1, 2, 5, 4, 9, 8, 6, 7])[1], 0.01722332, atol=1e-8)
+    # Cox hazard ratio (R coxph, Efron ties)
+    from explot.kinds import survival as S
+    ref = (np.array([5, 8, 8, 12, 15, 20, 22, 22, 30, 31.]), np.array([1, 1, 0, 1, 1, 0, 1, 1, 0, 1]))
+    oth = (np.array([3, 4, 6, 6, 9, 10, 11, 14, 16, 18.]), np.array([1, 1, 1, 1, 0, 1, 1, 1, 1, 1]))
+    assert np.allclose(S.hazard_ratio(ref, oth), [4.03805469, 1.20960326, 13.48035865], rtol=1e-6)
+    # estimation plot: exact t interval for the mean difference, noncentral t for Hedges' g
+    from explot.kinds import estimation as E
+    a, b = np.array([5.1, 6.3, 4.8]), np.array([7.2, 8.9, 6.1])
+    eff, lo, hi, _, p, how = E.estimate("Mean difference", a, b)
+    w = st.ttest_ind(b, a, equal_var=False)
+    assert how == "Welch t" and np.isclose(lo, w.confidence_interval().low) and np.isclose(p, w.pvalue)
+    g, lo, hi, _, p, how = E.estimate("Hedges' g", a, b)
+    k = (1 - 3 / (4 * 6 - 9)) * np.sqrt(2 / 3)
+    assert how == "noncentral t" and np.isclose(st.nct.cdf(st.ttest_ind(b, a).statistic, 4, lo / k), 0.975)
+
+
+def test_dunnett_agrees_with_r():
+    """Dunnett's p-values (exact integral) agree with R's mvtnorm at high precision."""
+    d = pd.DataFrame({"g": np.repeat(["C", "A", "B", "D"], [4, 5, 3, 6]),
+                      "v": [10.1, 11.3, 9.8, 10.6, 12.9, 13.4, 11.8, 14.1, 12.2, 10.4, 11.9, 12.6,
+                            9.7, 10.9, 11.5, 10.2, 12.8, 11.1]})
+    r = es.calculate_statistics(d, "g", "v", settings={"anova_type": "One-way ANOVA", "comparisons": es.COMPARE_CONTROL,
+                                                       "control": "C"})
+    p = {c.group2: c.p_value for c in r.comparisons}
+    assert np.allclose([p["A"], p["B"], p["D"]], [0.00567525, 0.28720196, 0.67162086], rtol=1e-5), p
+
+
+def test_dunnett_t3():
+    # the studentized maximum modulus: m = 1 is the t distribution, infinite df is Šídák on the normal
+    assert np.isclose(es.smm_ppf(0.95, 1, 10), st.t.ppf(0.975, 10), atol=1e-4)
+    assert np.isclose(es.smm_ppf(0.95, 3, 1e7), st.norm.ppf(1 - (1 - 0.95 ** (1 / 3)) / 2), atol=1e-4)
+    assert abs(es.smm_ppf(0.95, 3, 10) - 2.8289) < 2e-3                     # Monte Carlo: 2.8255 ± 0.004
+    rng = np.random.default_rng(2)
+    samples = [rng.normal(10, 1, 4), rng.normal(13, 3, 5), rng.normal(9, 0.5, 3), rng.normal(12, 2, 6)]
+    t3, t2 = es._dunnett_t3(samples), es._tamhane(samples)
+    for k in t3:                                    # never less sensitive than T2, same Welch t
+        assert t3[k]["p_value"] <= t2[k]["p_value"] + 1e-9 and np.isclose(t3[k]["statistic"], t2[k]["statistic"])
+    assert es.DEFAULT_SETTINGS["posthoc_type"] == "Dunnett's T3"
+
+
+def test_ratio_t_tests():
+    rng = np.random.default_rng(3)
+    ctrl = rng.lognormal(3, 0.4, 5)
+    treat = ctrl * rng.lognormal(np.log(1.8), 0.15, 5)
+    df = pd.DataFrame({"g": ["C"] * 5 + ["T"] * 5, "v": np.r_[ctrl, treat], "s": list(range(5)) * 2})
+    c = es.calculate_statistics(df, "g", "v", settings={"test_type": es.RATIO_PAIRED, "subject_col": "s"}).comparisons[0]
+    assert np.isclose(c.p_value, st.ttest_rel(np.log(ctrl), np.log(treat)).pvalue)
+    assert np.isclose(c.difference, np.exp(np.mean(np.log(ctrl / treat))))
+    fold = pd.DataFrame({"g": ["T"] * 5, "v": treat / ctrl})
+    r = es.one_sample_vs_reference(fold, "g", "v", None, 1.0, test=es.ONE_SAMPLE_AUTO, normalised=True)
+    assert r.comparisons[0].test.startswith("Ratio") and np.isclose(r.comparisons[0].p_value, c.p_value)
+    plain = es.one_sample_vs_reference(fold, "g", "v", None, 0.0, test=es.ONE_SAMPLE_AUTO, normalised=False)
+    assert plain.comparisons[0].test.startswith("One-sample")
+
+
+def test_star_levels_stay_fixed():
+    assert es.pval_to_annotation(0.03, 0.05) == "*" and es.pval_to_annotation(0.005, 0.05) == "**"
+    assert es.pval_to_annotation(0.03, 0.01) == "ns" and es.pval_to_annotation(0.005, 0.01) == "**"
+    assert es.pval_to_annotation(0.00005, 0.01) == "****" and es.pval_to_annotation(0.08, 0.1) == "*"
+
+
+def test_hodges_lehmann():
+    rng = np.random.default_rng(1)
+    for n1, n2 in ((3, 4), (6, 9)):
+        a, b = rng.normal(0, 1, n1), rng.normal(0.5, 1, n2)
+        u = st.mannwhitneyu(a, b, method="exact", alternative="less")
+        assert np.isclose(es._mwu_null_cdf(n1, n2)[int(u.statistic)], u.pvalue)
+    d = rng.normal(0.3, 1, 12)
+    w = st.wilcoxon(d, method="exact", alternative="greater")
+    assert np.isclose(1 - es._signed_rank_null_cdf(12)[int(w.statistic) - 1], w.pvalue)
+    a, b = np.array([1.0, 2, 3, 4]), np.array([0.0, 0.5, 1.5])
+    est, lo, hi, lev = es.hodges_lehmann_two(a, b, with_level=True)   # 4 vs 3: at most 94.3%, so min to max
+    assert est == np.median(np.subtract.outer(a, b)) and (lo, hi) == (-0.5, 4.0) and abs(lev - 0.9429) < 1e-4
+    assert abs(es.hl_max_coverage(4, 3) - (1 - 2 / 35)) < 1e-12
+    b = np.array([0.0, 0.5, 1.5, 2.2])
+    est, lo, hi = es.hodges_lehmann_two(a, b)           # 4 vs 4: 97.1%
+    assert est == np.median(np.subtract.outer(a, b)) and lo <= est <= hi
+    cover = 0
+    for _ in range(600):
+        _, lo, hi = es.hodges_lehmann_two(rng.standard_t(3, 6) + 1, rng.standard_t(3, 7))
+        cover += lo <= 1 <= hi
+    assert cover / 600 > 0.93                       # exact coverage for 6 × 7 is 96.5 %
+
+
+def test_pooled_tukey_and_dunnett_and_grouped_families():
+    rng = np.random.default_rng(4)
+    samples = [rng.normal(m, 1, n) for m, n in zip([0, 1, 0.4, 1.6], [5, 4, 6, 5])]
+    means, ns = [x.mean() for x in samples], [len(x) for x in samples]
+    df_ = sum(ns) - 4
+    mse = sum(((x - x.mean()) ** 2).sum() for x in samples) / df_
+    pairs = list(itertools.combinations(range(4), 2))
+    tk, ref = es.tukey_pooled(means, ns, mse, df_, pairs), st.tukey_hsd(*samples)
+    assert all(np.isclose(tk[p]["p_value"], ref.pvalue[p]) for p in pairs)
+    dn = es.dunnett_pooled(means, ns, mse, df_, 0, [1, 2, 3])
+    r = st.dunnett(*samples[1:], control=samples[0], rng=0)
+    assert np.allclose([dn[(0, j)]["p_value"] for j in (1, 2, 3)], r.pvalue, atol=2e-3)
+    d = pd.DataFrame({"cat": np.repeat(["D1", "D2"], 15), "grp": np.tile(np.repeat(["C", "A", "B"], 5), 2),
+                      "v": rng.normal(0, 1, 30) + np.tile(np.repeat([0, 1.5, 0.5], 5), 2)})
+    base = dict(anova_type="One-way ANOVA", posthoc_type="Tukey's HSD")
+    one = es.calculate_statistics(d, "cat", "v", "grp", settings={**base, "grouped_analysis": es.GROUPED_SEPARATE_HOLM})
+    own = es.calculate_statistics(d, "cat", "v", "grp", settings={**base, "grouped_analysis": es.GROUPED_SEPARATE_RAW})
+    assert own.family_question and not one.family_question      # asked once while each category is its own
+    assert all(np.isclose(a.p_value, 1 - (1 - b.p_value) ** 2) for a, b in zip(one.comparisons, own.comparisons))
+    two = es.calculate_statistics(d, "cat", "v", "grp", settings={"grouped_analysis": es.GROUPED_TWO_WAY})
+    assert all(c.test.startswith("Tukey") for c in two.comparisons)
+    ctl = es.calculate_statistics(d, "cat", "v", "grp", settings={"grouped_analysis": es.GROUPED_TWO_WAY,
+                                                                  "comparisons": es.COMPARE_CONTROL, "control": "C"})
+    assert len(ctl.comparisons) == 4 and all(c.test.startswith("Dunnett") for c in ctl.comparisons)
+
+
+def test_replicate_means_are_tested():
+    from matplotlib.figure import Figure
+    from explot.plotting import PlotSpec, render
+    rng = np.random.default_rng(5)
+    rows = [(c, f"{c}{m}", 10 + s + e + rng.normal(0, 0.3)) for c, s in (("Ctrl", 0), ("KO", 0.8))
+            for m, e in enumerate(rng.normal(0, 1, 3)) for _ in range(4)]
+    df = pd.DataFrame(rows, columns=["Cond", "Mouse", "Val"])
+    mm = df.groupby(["Cond", "Mouse"]).Val.mean()
+    for kind in ("Bar", "Box", "Violin"):
+        r = render(df, PlotSpec(kind=kind, x="Cond", y=["Val"], replicate="Mouse", stats=True), Figure()).stats
+        c = r.comparisons[0]
+        assert (c.n1, c.n2) == (3, 3) and np.isclose(c.p_value, st.ttest_ind(mm["Ctrl"], mm["KO"], equal_var=False).pvalue)
+        assert "pseudoreplication" in r.notes[0]
+
+
+
+RM04M = """50.1320050922762,50.1231151914595,48.72317805985677
+49.25100282241003,51.025981751922274,49.97571501799353
+47.860489879632595,50.190151783901946,49.96233699107866
+45.39479101351243,,49.22154832125734
+"""
+SP03M = """subj,grp,time,v
+G1S0,G1,T1,20.951522157961342
+G1S0,G1,T2,22.443198154278868
+G1S0,G1,T3,23.930081440681235
+G1S1,G1,T1,19.021819363097354
+G1S1,G1,T2,22.89130443585639
+G1S1,G1,T3,22.364129117687487
+G1S2,G1,T1,19.07571179631745
+G1S2,G1,T2,19.88335105198856
+G1S2,G1,T3,17.744247782231557
+G2S0,G2,T1,21.73597795602669
+G2S0,G2,T2,23.035601903141323
+G2S0,G2,T3,23.72910818290019
+G2S1,G2,T1,17.888235501681095
+G2S1,G2,T2,18.951787047423792
+G2S1,G2,T3,18.06358174471353
+G2S2,G2,T1,22.077849339227683
+G2S2,G2,T2,22.74427477243147
+"""
+
+
+def test_mixed_model_with_gaps_matches_lmertest():
+    """Repeated measures with a missing value: REML mixed model with Satterthwaite df, as R lmerTest anova()."""
+    import io
+    w = pd.read_csv(io.StringIO(RM04M), header=None)
+    rows = [(f"S{i}", f"G{j + 1}", w.iat[i, j]) for i in range(4) for j in range(3) if np.isfinite(w.iat[i, j])]
+    df = pd.DataFrame(rows, columns=["s", "g", "v"])
+    res = es.calculate_statistics(df, "g", "v", settings={"anova_type": "Repeated measures ANOVA",
+                                  "posthoc_type": es.PAIRED_POSTHOC, "subject_col": "s"}, x_order=["G1", "G2", "G3"])
+    o = res.omnibus[0]
+    assert o.test.startswith("Mixed-effects model"), o
+    assert abs(o.statistic - 2.5683796423) < 1e-6 and abs(o.df2 - 3.404757) < 1e-4 and abs(o.p_value - 0.2089232968) < 1e-6
+    assert abs(o.extra["SD between subjects"] - 0.20094594) < 1e-5 and abs(o.extra["SD residual"] - 1.32852725) < 1e-6
+    ab = res.comparisons[0]                       # paired t on the 3 subjects measured in both (as Prism's df)
+    assert ab.n1 == 3 and ab.df == 2
+    d = pd.read_csv(io.StringIO(SP03M))
+    res = es.calculate_statistics(d, "time", "v", hue_col="grp", settings={"grouped_analysis": es.GROUPED_TWO_WAY_RM,
+                                  "subject_col": "subj"}, x_order=["T1", "T2", "T3"], hue_order=["G1", "G2"])
+    om = {o.test.split("– ")[1].split(" (")[0]: o for o in res.omnibus}
+    for key, F, ddf, p in (("grp", 0.02452052, 4.037237, 0.8830867988), ("time", 2.93011449, 7.101788, 0.1180685016),
+                           ("Interaction", 0.31943903, 7.101788, 0.7364763821)):
+        assert abs(om[key].statistic / F - 1) < 1e-6 and abs(om[key].df2 / ddf - 1) < 1e-5, (key, om[key])
+        assert abs(om[key].p_value - p) < 1e-6
+    assert all(not c.error for c in res.comparisons)
+
+
+def test_dunn_after_friedman_uses_rank_sums():
+    """Dunn's test after a Friedman test: Friedman rank sums, Bonferroni (as Prism)."""
+    rng = np.random.default_rng(3)
+    m = rng.normal(0, 1, (8, 4)) + np.array([0, 0.5, 1, 2])
+    rows = [(f"S{i}", f"G{j}", m[i, j]) for i in range(8) for j in range(4)]
+    df = pd.DataFrame(rows, columns=["s", "g", "v"])
+    res = es.calculate_statistics(df, "g", "v", settings={"anova_type": "Friedman test (non-parametric)",
+                                  "posthoc_type": "Dunn's test", "subject_col": "s"}, x_order=["G0", "G1", "G2", "G3"])
+    ranks = np.apply_along_axis(lambda r: r.argsort().argsort() + 1, 1, m).sum(axis=0)
+    c = res.comparisons[2]                         # G0 vs G3
+    z = (ranks[0] - ranks[3]) / np.sqrt(8 * 4 * 5 / 6)
+    assert c.test.startswith("Dunn's test for Friedman")
+    assert abs(c.p_value - min(1, 6 * 2 * st.norm.sf(abs(z)))) < 1e-12
+    assert not any("ignores the pairing" in w for w in res.warnings)
+
+
+def test_old_grouped_option_name_still_loads():
+    """Projects up to 1.0b3 stored 'Separate tests per category (Holm-Šídák across categories)'."""
+    old = "Separate tests per category (Holm-Šídák across categories)"
+    assert es.LEGACY_OPTIONS[old] == es.GROUPED_SEPARATE_HOLM
+    d = pd.DataFrame({"cat": ["a"] * 6 + ["b"] * 6, "grp": (["x"] * 3 + ["y"] * 3) * 2,
+                      "v": [1, 2, 3, 4, 5, 6, 2, 3, 4, 5, 6, 8.]})
+    r = es.calculate_statistics(d, "cat", "v", "grp", settings={"grouped_analysis": old})
+    assert r.settings["grouped_analysis"] == es.GROUPED_SEPARATE_HOLM
+    assert all(c.adjustment.startswith("Holm-Šídák") for c in r.comparisons)
+    r = es.calculate_statistics(d, "cat", "v", "grp", settings={"grouped_analysis": "Separate tests per category (uncorrected)"})
+    assert r.settings["grouped_analysis"] == es.GROUPED_SEPARATE_RAW
+    from explot import legacy
+    assert legacy.__name__ and es.DEFAULT_SETTINGS["grouped_analysis"] == es.GROUPED_SEPARATE_RAW
 
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]

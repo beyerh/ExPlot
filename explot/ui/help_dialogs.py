@@ -26,7 +26,7 @@ greyed out with the reason in their tooltip; the Statistics and Curve fit tabs s
 <tr><td>Heatmap</td><td>correlations with p values</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td></tr>
 <tr><td>Contingency</td><td>Fisher, chi-square, goodness of fit</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td></tr>
 <tr><td>Survival</td><td>log-rank, Gehan-Breslow-Wilcoxon, hazard ratios</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>95% CI band</td></tr>
-<tr><td>Estimation</td><td>bootstrap CI of the difference, permutation p</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>bootstrap CI</td></tr>
+<tr><td>Estimation</td><td>CI of the difference (t, or bootstrap for medians), matching p</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>CI of the difference</td></tr>
 </table>
 <p>Every type has the plot size, fonts, colours, legend, axis labels and figures. Log scales: Y on
 bar, box, violin, scatter dot, XY and histogram graphs; X on XY graphs.</p>""",
@@ -36,9 +36,9 @@ bar, box, violin, scatter dot, XY and histogram graphs; X on XY graphs.</p>""",
 <tr><th align="left">Your data</th><th align="left">Normal-ish values</th><th align="left">Ranks (no normality)</th></tr>
 <tr><td>2 independent groups</td><td>Welch's t-test</td><td>Mann-Whitney U</td></tr>
 <tr><td>2 paired measurements (same animal, donor, experiment)</td><td>Paired t-test</td><td>Wilcoxon signed-rank</td></tr>
-<tr><td>3+ independent groups</td><td>Welch's ANOVA + Tamhane's T2<br>(or one-way ANOVA + Tukey;<br>vs a control: Dunnett)</td><td>Kruskal-Wallis + Dunn</td></tr>
+<tr><td>3+ independent groups</td><td>Welch's ANOVA + Dunnett's T3<br>(or one-way ANOVA + Tukey;<br>vs a control: Dunnett)</td><td>Kruskal-Wallis + Dunn</td></tr>
 <tr><td>3+ repeated measurements</td><td>Repeated measures ANOVA<br>+ paired tests (Šídák)</td><td>Friedman + Conover / Nemenyi</td></tr>
-<tr><td>Two factors (category × group)</td><td colspan="2">Two-way ANOVA + Šídák, or separate tests per category</td></tr>
+<tr><td>Two factors (category × group)</td><td colspan="2">Two-way ANOVA + Tukey (all pairs) / Dunnett (vs control), or separate tests per category</td></tr>
 <tr><td>Counts of outcomes (yes / no)</td><td colspan="2">Graph type <i>Contingency</i>: Fisher's exact test, chi-square</td></tr>
 <tr><td>Time until an event</td><td colspan="2">Graph type <i>Survival</i>: Kaplan–Meier, log-rank</td></tr>
 <tr><td>Relation between two measurements</td><td colspan="2">XY graph + Linear Regression fit: slope, Pearson / Spearman</td></tr>
@@ -90,12 +90,15 @@ categories (Holm-Šídák).</p>""",
 <ul>
 <li><b>Tukey's HSD</b>: all pairs, equal variances.</li>
 <li><b>Dunnett</b>: each group vs a control, after a one-way ANOVA (chosen with <i>Compare: each vs control</i>).</li>
-<li><b>Tamhane's T2</b> (default after Welch's ANOVA): all pairs, unequal variances. Welch t-tests with a
-Šídák correction for the number of pairs; slightly conservative, so it holds its false-positive rate
-even with small groups.</li>
-<li><b>Games-Howell</b>: all pairs, unequal variances, a little more power than Tamhane's T2. With small
-groups (fewer than about 6 values) and very different variances it can give slightly more false
-positives than promised; suits larger groups.</li>
+<li><b>Dunnett's T3</b> (default after Welch's ANOVA): all pairs, or the chosen pairs, with unequal
+variances. Welch t-tests judged against the studentized maximum modulus; holds its false-positive rate
+with the small groups usual in biology (n = 3–6). GraphPad Prism recommends it for groups below about 50.</li>
+<li><b>Tamhane's T2</b>: the same Welch t-tests with a Šídák correction. Valid, but never more sensitive
+than Dunnett's T3 (its critical values are always a little larger); kept for comparison with older
+analyses.</li>
+<li><b>Games-Howell</b>: all pairs, unequal variances. With small groups (fewer than about 6 values) and
+very different variances it gives more false positives than promised; suits groups of about 50 or
+more.</li>
 <li><b>Scheffé</b>: any contrast; very conservative for pairs.</li>
 <li><b>Paired tests, Šídák</b>: after a repeated measures ANOVA (paired t-tests) or a Friedman test
 (Wilcoxon signed-rank tests).</li>
@@ -116,11 +119,13 @@ case-control study). Larger: chi-square (exact Monte Carlo p when expected count
 ratio (e.g. 3:1) gives a goodness-of-fit test.</p>
 <h3>Survival</h3>
 <p>Kaplan–Meier curves with censoring (subjects alive at the end or lost). Log-rank weighs all times equally;
-Gehan-Breslow-Wilcoxon weighs early differences more. The hazard ratio (Mantel–Haenszel) says how many times higher the event rate is in one group; it assumes the
+Gehan-Breslow-Wilcoxon weighs early differences more. The hazard ratio (Cox model) says how many times higher the event rate is in one group; it assumes the
 ratio stays the same over time (curves that cross break this).</p>
 <h3>Estimation plots</h3>
-<p>The difference to the control with its bootstrap confidence interval (Ho et al. 2019): shows how large an
-effect is, not only whether p &lt; 0.05.</p>
+<p>The difference to the control with its confidence interval (Ho et al. 2019): shows how large an
+effect is, not only whether p &lt; 0.05. Mean differences use the t distribution (exact for normal data at any
+n), Hedges' g the noncentral t; median differences use the bootstrap, which is too narrow with fewer than about
+10 values per group.</p>
 <h3>Curve fitting</h3>
 <p>Least-squares fit of a model; confidence bands show where the curve lies, prediction bands where new
 points would fall. Shared parameters and the F test ask whether e.g. EC50 differs between groups. Straight
@@ -278,7 +283,7 @@ class TestWizard(QDialog):
                      "are fair. The two-way ANOVA gives more power and also tests the interaction.")
             self.two_way = self._choice(
                 "Your data have categories (X) and groups within them. How should they be analysed?",
-                [("Separately in each category, corrected across categories (Holm-Šídák)",
+                [("Separately in each category",
                   unequal or not two_now),
                  ("One two-way ANOVA with Šídák comparisons within each category (as GraphPad Prism does)",
                   two_now and not unequal)],
@@ -513,8 +518,10 @@ class TestWizard(QDialog):
                 tests.append("then the pairs you tick")
         if s.get("grouped_analysis") == st.GROUPED_TWO_WAY:
             tests = ["Two-way ANOVA, then Šídák comparisons within each category"]
-        elif s.get("grouped_analysis"):
+        elif s.get("grouped_analysis") == st.GROUPED_SEPARATE_HOLM:
             tests.append("in each category, corrected across categories")
+        elif s.get("grouped_analysis"):
+            tests.append("in each category, each category on its own")
         if s.get("kind"):
             tests.insert(0, "SuperPlot of the experiment means:")
         warn = self._warnings(a)

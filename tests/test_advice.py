@@ -86,7 +86,7 @@ def test_grouped_choice_that_changes_the_result():
     res2, rerun2 = run(df, "c", "v", "g", grouped_analysis=st.GROUPED_TWO_WAY)
     hs = advice.hints(res2, rerun2)
     assert hs[0].kind == "warning" and hs[0].button == "Use separate tests"
-    assert hs[0].action == {"grouped_analysis": st.GROUPED_SEPARATE_HOLM}
+    assert hs[0].action == {"grouped_analysis": st.GROUPED_SEPARATE_RAW}
 
 
 def test_no_hints_without_results():
@@ -98,7 +98,7 @@ def test_no_hints_without_results():
 def test_recommend():
     s, why = advice.recommend(paired=False, ranks=False, k=3)
     assert s["anova_type"] == advice.WELCH_ANOVA and s["test_type"] == advice.WELCH_T
-    assert s["posthoc_type"] == "Tamhane's T2" and "grouped_analysis" not in s and len(why) == 2
+    assert s["posthoc_type"] == "Dunnett's T3" and "grouped_analysis" not in s and len(why) == 2
     s, _ = advice.recommend(paired=True, ranks=False, k=4, compare=st.COMPARE_CONTROL, control="Veh")
     assert s["anova_type"] == advice.RM_ANOVA and s["posthoc_type"] == st.PAIRED_POSTHOC and s["control"] == "Veh"
     s, _ = advice.recommend(paired=True, ranks=True, k=2)
@@ -106,7 +106,7 @@ def test_recommend():
     s, why = advice.recommend(paired=False, ranks=False, k=2, two_way=True)
     assert s["grouped_analysis"] == st.GROUPED_TWO_WAY
     s, _ = advice.recommend(paired=True, ranks=False, k=2, two_way=True)     # no repeated-measures two-way
-    assert s["grouped_analysis"] == st.GROUPED_SEPARATE_HOLM
+    assert s["grouped_analysis"] == st.GROUPED_SEPARATE_RAW
     for paired in (False, True):
         for ranks in (False, True):
             s, _ = advice.recommend(paired, ranks, 3)
@@ -150,8 +150,8 @@ def test_hints_from_the_design():
     res, rerun = run(df, "g", "v")
     hs = advice.hints(res, rerun, advice.design(df, "g", "v"))
     h = hs[0]
-    assert h.kind == "warning" and h.button == "Make a SuperPlot"
-    assert h.action == {"kind": "Scatter dot", "replicate": "Experiment"}
+    assert h.kind == "warning" and h.button == "Use 'Experiment' as Replicate"
+    assert h.action == {"replicate": "Experiment"}
     df = _mice()
     res, rerun = run(df, "g", "v")
     hs = advice.hints(res, rerun, advice.design(df, "g", "v"))
@@ -198,6 +198,18 @@ def test_two_way_with_unequal_sds_offers_separate_tests():
     hs = advice.hints(res)
     assert "Use separate tests" in buttons(hs)
 
+
+
+def test_screen_of_many_categories_suggests_correction():
+    rng = np.random.default_rng(7)
+    rows = [(f"gene{c}", g, rng.normal(10 + (3 if c == 0 and g == "KO" else 0), 1))
+            for c in range(6) for g in ("WT", "KO") for _ in range(4)]
+    df = pd.DataFrame(rows, columns=["c", "g", "v"])
+    res, rerun = run(df, "c", "v", "g")
+    hs = [h for h in advice.hints(res, rerun) if h.button == "Correct across categories"]
+    assert hs and "6 categories" in hs[0].text and hs[0].action == {"grouped_analysis": st.GROUPED_SEPARATE_HOLM}
+    res, rerun = run(df[df.c.isin(["gene0", "gene1", "gene2"])], "c", "v", "g")     # few categories: no hint
+    assert not [h for h in advice.hints(res, rerun) if h.button == "Correct across categories"]
 
 if __name__ == "__main__":
     tests = [(k, f) for k, f in sorted(globals().items()) if k.startswith("test_")]

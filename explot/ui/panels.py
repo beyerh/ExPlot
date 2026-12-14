@@ -92,6 +92,9 @@ def muted(text=""):
 BRACKET_STYLES = ["Brackets", "Stars above groups (vs control)"]
 
 
+WILCOXON = "Wilcoxon signed-rank test (non-parametric)"
+
+
 class StatsPanel(QWidget):
     changed = Signal()
     guide_requested = Signal()
@@ -99,6 +102,7 @@ class StatsPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._groups = []
+        self.family_asked = False      # the "one family or per category?" question was answered for this graph
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 4, 10, 10)
         self.enabled = QCheckBox("Run statistics and mark significance", checked=True)
@@ -116,12 +120,33 @@ class StatsPanel(QWidget):
         self.anova = combo(st.ANOVA_OPTIONS, d["anova_type"], True)
         self.posthoc = combo(st.POSTHOC_OPTIONS, d["posthoc_type"], True)
         self.grouped = combo(st.GROUPED_OPTIONS, d["grouped_analysis"], True)
+        self.family = combo(st.FAMILY_OPTIONS, d["two_way_family"])
+        self.family.setToolTip("After a two-way ANOVA, which comparisons are corrected together. One family "
+                               "for the graph: across all categories (strictest; protects every claim of the "
+                               "graph at once). One family per category: within each category only, as GraphPad "
+                               "Prism recommends; fits when each category answers its own question.")
+        self.zeros = combo(st.ZERO_OPTIONS, d["wilcoxon_zeros"])
+        self.zeros.setToolTip("Pairs whose difference is zero in a Wilcoxon signed-rank test: ignored "
+                              "(Wilcoxon's method, the usual default, also in Prism) or ranked with the other "
+                              "differences and then left out of the signed ranks (Pratt's method, also used by "
+                              "R). Without zero differences both give the same result.")
         self.alpha = QDoubleSpinBox(minimum=0.001, maximum=0.2, singleStep=0.01, decimals=3, value=0.05)
+        self._situation = None          # what the shown data needs (set_situation): None = everything applies
+        self.pipeline = QLabel(objectName="pipeline", wordWrap=True, textFormat=Qt.RichText)
+        self.pipeline.setToolTip("The tests run on the groups shown now. Settings that do not apply to them "
+                                 "are greyed out.")
+        self.pipeline.hide()
+        form.addRow(self.pipeline)
         form.addRow("2 groups", self.ttest)
         form.addRow("Alternative", self.alternative)
         form.addRow("3+ groups", self.anova)
+        form.addRow("Zero differences", self.zeros)
         form.addRow("Grouped data", self.grouped)
+        form.addRow("Family", self.family)
         form.addRow("Alpha", self.alpha)
+        self.tests_form = form
+        self._tips = {w: w.toolTip() for w in (self.ttest, self.alternative, self.anova, self.grouped, self.zeros,
+                                               self.family)}
         lay.addWidget(box)
 
         box, form = form_box("Multiple comparisons")
@@ -130,8 +155,19 @@ class StatsPanel(QWidget):
         self.pairs = QListWidget()
         self.pairs.setMinimumHeight(110)
         self.compare_hint = muted()
+        self.ref_value = QLineEdit()
+        self.ref_value.setPlaceholderText("automatic: 100 after % of control, 1 after fold change, else 0")
+        self.ref_value.setToolTip("The value every group is compared with (the hypothetical mean or median)")
+        self.one_sample = combo(st.ONE_SAMPLE_TESTS, st.ONE_SAMPLE_TESTS[0])
         form.addRow("Compare", self.compare)
+        form.addRow("Value", self.ref_value)
+        form.addRow("Test", self.one_sample)
         form.addRow("Post-hoc", self.posthoc)
+        self.method = QLabel(textFormat=Qt.RichText)
+        self.method.setToolTip("After a two-way ANOVA the method follows Compare: all pairs → Tukey, each vs "
+                               "control → Dunnett, selected pairs or two groups → Šídák (always Šídák after the "
+                               "repeated-measures two-way ANOVA). All use the ANOVA's pooled variance.")
+        form.addRow("Method", self.method)
         form.addRow("Control", self.control)
         form.addRow("Pairs", self.pairs)
         form.addRow(self.compare_hint)
@@ -147,8 +183,9 @@ class StatsPanel(QWidget):
         lay.addStretch(1)
 
         for w in (self.ttest, self.alternative, self.anova, self.posthoc, self.grouped, self.compare, self.control,
-                  self.bracket_style):
+                  self.bracket_style, self.one_sample, self.zeros, self.family):
             w.currentTextChanged.connect(self._changed)
+        self.ref_value.editingFinished.connect(self._changed)
         for w in (self.enabled, self.show_ns):
             w.toggled.connect(self._changed)
         self.alpha.valueChanged.connect(self._changed)
@@ -165,17 +202,114 @@ class StatsPanel(QWidget):
         self.cmp_form.setRowVisible(self.posthoc, mode == st.COMPARE_ALL)
         self.cmp_form.setRowVisible(self.control, mode == st.COMPARE_CONTROL)
         self.cmp_form.setRowVisible(self.pairs, mode == st.COMPARE_SELECTED)
+        self.cmp_form.setRowVisible(self.ref_value, mode == st.COMPARE_VALUE)
+        self.cmp_form.setRowVisible(self.one_sample, mode == st.COMPARE_VALUE)
         hints = {st.COMPARE_ALL: "Every pair of groups, corrected by the post-hoc test.",
                  st.COMPARE_CONTROL: "Each group against the control: Dunnett's test after a one-way ANOVA "
                                      "(fewer comparisons, more power).",
                  st.COMPARE_SELECTED: "Only the ticked pairs, corrected for that number of comparisons (Šídák; "
-                                      "Dunn after Kruskal-Wallis)."}
+                                      "Dunn after Kruskal-Wallis).",
+                 st.COMPARE_VALUE: "Each group against a fixed value (one-sample tests, Holm-Šídák corrected), "
+                                   "e.g. whether a treatment differs from 100 % of control. Shown as stars "
+                                   "above the groups."}
         self.compare_hint.setText(hints[mode])
+        self._apply_situation(mode)
+        self._show_two_way_method(mode)
         self.bracket_style.setEnabled(mode == st.COMPARE_CONTROL)
         self.bracket_style.setToolTip("Brackets between the compared groups, or stars above each group"
                                       if mode == st.COMPARE_CONTROL else
                                       "Stars above the groups need Compare: 'Each vs control'; "
                                       "other comparisons are shown as brackets.")
+
+    def _show_two_way_method(self, mode):
+        """After a two-way ANOVA the Compare choice picks the method: say which, instead of a post-hoc box."""
+        sit = self._situation
+        grouped = self.grouped.currentText()
+        two_way = (grouped in (st.GROUPED_TWO_WAY, st.GROUPED_TWO_WAY_RM) and mode != st.COMPARE_VALUE
+                   and (sit is None or bool(sit.get("grouped"))))
+        self.cmp_form.setRowVisible(self.method, two_way)
+        if not two_way:
+            return
+        self.cmp_form.setRowVisible(self.posthoc, False)
+        k = max((sit or {}).get("sizes") or [3])
+        name = st.two_way_method(grouped, mode, k)
+        why = {"Tukey": "all pairs of groups in each category",
+               "Dunnett": "each group against the control in each category"}.get(
+            name, "two groups per category" if k == 2 else
+            "the ticked pairs" if mode == st.COMPARE_SELECTED else "the chosen pairs")
+        self.method.setText(f"<b>{name}</b>: {why}")
+        self.compare_hint.setText("After a two-way ANOVA, Compare picks the method: All pairs → Tukey, "
+                                  "Each vs control → Dunnett, Selected pairs or two groups → Šídák"
+                                  + (" (always Šídák with repeated measures)." if grouped == st.GROUPED_TWO_WAY_RM
+                                     else "."))
+
+    def set_situation(self, situation):
+        """What the groups shown now need: {"grouped": bool, "sizes": {groups per comparison, ...},
+        "n_cat": categories, "runs": text of the tests that ran}, or None (no statistics: all settings apply)."""
+        self._situation = situation
+        if situation and situation.get("runs"):
+            self.pipeline.setText(situation["runs"])
+            self.pipeline.show()
+        else:
+            self.pipeline.hide()
+        self._update()
+
+    def applicable(self):
+        """{setting widget: reason it does not apply ("" = it applies)} for the data shown now."""
+        out = {w: "" for w in (self.ttest, self.alternative, self.anova, self.grouped, self.posthoc, self.zeros,
+                               self.family)}
+        sit = self._situation
+        mode = self.compare.currentText()
+        sizes = set((sit or {}).get("sizes") or ())
+        two_way = bool(sit and sit.get("grouped")) and self.grouped.currentText() in (st.GROUPED_TWO_WAY,
+                                                                                        st.GROUPED_TWO_WAY_RM)
+        wilcoxon = (self.one_sample.currentText().startswith("Wilcoxon") if mode == st.COMPARE_VALUE else
+                    not two_way and ((self.ttest.currentText() == WILCOXON and (not sit or 2 in sizes))
+                                     or (self.anova.currentText() == "Friedman test (non-parametric)"
+                                         and (not sit or any(k >= 3 for k in sizes)))))
+        if not wilcoxon:
+            out[self.zeros] = "Not used: only Wilcoxon signed-rank tests (paired or vs a value) use this."
+        if not two_way or mode == st.COMPARE_VALUE:
+            out[self.family] = ("Not used: only for the comparisons after a two-way ANOVA (for separate tests, "
+                                "'Grouped data' sets the family).")
+        elif sit and (sit.get("n_cat") or 0) < 2:
+            out[self.family] = "Not used: the graph has only one category."
+        if not sit:
+            return out
+        grouped = bool(sit.get("grouped"))
+        if not grouped:
+            out[self.grouped] = "Not used: the graph has no groups within the categories."
+        if mode == st.COMPARE_VALUE:
+            why = "Not used: each group is compared with a fixed value (one-sample tests below)."
+            out[self.ttest] = out[self.anova] = out[self.posthoc] = why
+            return out
+        if two_way:
+            why = "Not used: the two-way ANOVA tests all groups and categories together."
+            out[self.ttest] = out[self.anova] = out[self.alternative] = why
+            out[self.posthoc] = ("Not used: after the two-way ANOVA, groups are compared by Tukey (all pairs), "
+                                 "Dunnett (vs control) or Šídák (two groups).")
+            return out
+        where = "in each category" if grouped else "here"
+        if 2 not in sizes:
+            out[self.ttest] = out[self.alternative] = f"Not used: no comparison {where} has exactly 2 groups."
+        if not any(k >= 3 for k in sizes):
+            out[self.anova] = f"Not used: every comparison {where} has 2 groups (the 2-group test is used)."
+            out[self.posthoc] = out[self.anova]
+        elif out[self.anova] == "" and 2 not in sizes:
+            out[self.alternative] = "Not used: ANOVA and post-hoc tests are two-sided."
+        return out
+
+    def _apply_situation(self, mode=None):
+        reasons = self.applicable()
+        if mode == st.COMPARE_ALL and reasons[self.posthoc]:
+            self.compare_hint.setText(reasons[self.posthoc].replace("Not used: ", "No post-hoc test: "))
+        for w, why in reasons.items():
+            form = self.cmp_form if w is self.posthoc else self.tests_form
+            w.setEnabled(not why)
+            label = form.labelForField(w)
+            if label is not None:
+                label.setEnabled(not why)
+            w.setToolTip(why or self._tips.get(w, ""))
 
     def set_groups(self, names):
         """Names of the groups being compared (x categories, or the groups within categories)."""
@@ -218,12 +352,15 @@ class StatsPanel(QWidget):
                 "anova_type": self.anova.currentText(), "posthoc_type": self.posthoc.currentText(),
                 "grouped_analysis": self.grouped.currentText(), "alpha_level": self.alpha.value(),
                 "comparisons": self.compare.currentText(), "control": self.control.currentText() or None,
-                "pairs": pairs}
+                "pairs": pairs, "ref_value": self.ref_value.text().strip(),
+                "one_sample_test": self.one_sample.currentText(), "wilcoxon_zeros": self.zeros.currentText(),
+                "two_way_family": self.family.currentText()}
 
     def apply(self, changes):
         """Set some settings (from advice or the test wizard) and redraw once."""
         widgets = {"test_type": self.ttest, "alternative": self.alternative, "anova_type": self.anova,
-                   "posthoc_type": self.posthoc, "grouped_analysis": self.grouped, "comparisons": self.compare}
+                   "posthoc_type": self.posthoc, "grouped_analysis": self.grouped, "comparisons": self.compare,
+                   "two_way_family": self.family}
         blocked = list(widgets.values()) + [self.control, self.enabled]
         for w in blocked:
             w.blockSignals(True)
@@ -246,7 +383,7 @@ class StatsPanel(QWidget):
     # project files
     def state(self):
         return {**self.settings(), "enabled": self.enabled.isChecked(), "show_ns": self.show_ns.isChecked(),
-                "bracket_style": self.bracket_style.currentText()}
+                "bracket_style": self.bracket_style.currentText(), "family_asked": self.family_asked}
 
     def _match_posthoc(self, anova):
         """Pick a post-hoc test that suits the chosen ANOVA when the current one does not."""
@@ -260,7 +397,7 @@ class StatsPanel(QWidget):
         elif anova == "Kruskal-Wallis H test (non-parametric)":
             want = None if ph in nonpar else "Dunn's test"
         elif anova == "Welch's ANOVA":
-            want = None if ph in ("Games-Howell", "Tamhane's T2") else "Tamhane's T2"
+            want = None if ph in ("Dunnett's T3", "Games-Howell", "Tamhane's T2") else "Dunnett's T3"
         else:
             want = None if ph not in nonpar and ph != paired else "Tukey's HSD"
         if want:
@@ -269,12 +406,16 @@ class StatsPanel(QWidget):
     def set_state(self, s):
         for key, w in (("test_type", self.ttest), ("alternative", self.alternative), ("anova_type", self.anova),
                        ("posthoc_type", self.posthoc), ("grouped_analysis", self.grouped),
-                       ("comparisons", self.compare), ("bracket_style", self.bracket_style)):
+                       ("comparisons", self.compare), ("bracket_style", self.bracket_style),
+                       ("one_sample_test", self.one_sample), ("wilcoxon_zeros", self.zeros),
+                       ("two_way_family", self.family)):
             if key in s:
-                w.setCurrentText(s[key])
+                w.setCurrentText(st.LEGACY_OPTIONS.get(s[key], s[key]))
+        self.ref_value.setText(str(s.get("ref_value", "") or ""))
         self.alpha.setValue(float(s.get("alpha_level", 0.05)))
         self.enabled.setChecked(bool(s.get("enabled", True)))
         self.show_ns.setChecked(bool(s.get("show_ns", False)))
+        self.family_asked = bool(s.get("family_asked", False))
         self._pending = s   # control / pairs are applied once the groups are known
         if s.get("control"):
             if self.control.findText(str(s["control"])) < 0:
@@ -295,7 +436,7 @@ class FitPanel(QWidget):
     estimate_requested = Signal()
     edit_models_requested = Signal()
 
-    COLS = ["Parameter", "Start", "Fixed", "Shared"]
+    COLS = ["Parameter", "Start", "Fixed", "Shared", "Min", "Max"]
 
     def __init__(self, models, parent=None):
         super().__init__(parent)
@@ -321,7 +462,7 @@ class FitPanel(QWidget):
         lay.addWidget(box)
 
         box, form = form_box("Parameters")
-        self.table = QTableWidget(0, 4)
+        self.table = QTableWidget(0, len(self.COLS))
         self.table.setHorizontalHeaderLabels(self.COLS)
         self.table.verticalHeader().hide()
         h = self.table.horizontalHeader()
@@ -329,12 +470,15 @@ class FitPanel(QWidget):
         h.setSectionResizeMode(1, QHeaderView.Stretch)
         for c in (2, 3):
             h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        for c in (4, 5):
+            h.setSectionResizeMode(c, QHeaderView.Stretch)
         self.table.setMinimumHeight(150)
         self.table.itemChanged.connect(self._item_changed)
         self.table.setToolTip("Start: initial value (also the value of a fixed parameter).\n"
                               "Fixed: keep the parameter constant (e.g. bottom = 0 or Hill slope = 1).\n"
                               "Shared: one value for all groups (global fit) – the results then test "
-                              "whether the groups differ in it.")
+                              "whether the groups differ in it.\n"
+                              "Min / Max: limits the value must stay within (e.g. Bottom ≥ 0); blank = none.")
         b_est = QPushButton("Estimate from data")
         b_est.clicked.connect(self.estimate_requested)
         b_reset = QPushButton("Reset")
@@ -364,6 +508,17 @@ class FitPanel(QWidget):
         form.addRow("Line width", self.width)
         lay.addWidget(box)
 
+        box, form = form_box("Method and model comparison", collapsed=True)
+        self.weighting = combo(curvefit.WEIGHTINGS)
+        self.weighting.setToolTip("1/Y²: when the scatter grows with Y (constant CV), e.g. many assays over a wide "
+                                  "range. The weights come from the curve, as in Prism.")
+        self.compare = combo([curvefit.NO_COMPARE] + sorted(self.models, key=str.lower))
+        self.compare.setToolTip("Fit a second model to the same data and say which fits better (AICc; F test "
+                                "when one model is a simpler case of the other). Results › Curve fit.")
+        form.addRow("Weighting", self.weighting)
+        form.addRow("Compare with", self.compare)
+        lay.addWidget(box)
+
         box, form = form_box("Interpolate unknowns", collapsed=True)
         self.interp = QLineEdit(placeholderText="Y values, e.g. 0.25, 0.5, 1.2")
         self.interp.setToolTip("Read X from the fitted curve for each Y value (standard curves, e.g. ELISA or "
@@ -373,7 +528,7 @@ class FitPanel(QWidget):
         lay.addStretch(1)
 
         self.model.currentTextChanged.connect(self._model_changed)
-        for w in (self.band, self.level, self.colour, self.range, self.band_colour):
+        for w in (self.band, self.level, self.colour, self.range, self.band_colour, self.weighting, self.compare):
             w.currentTextChanged.connect(self.changed)
         self.enabled.toggled.connect(self.changed)
         self.width.valueChanged.connect(self.changed)
@@ -389,6 +544,12 @@ class FitPanel(QWidget):
         self.model.addItems(sorted(models, key=str.lower))
         self.model.setCurrentText(cur if cur in models else "Four-Parameter Logistic")
         self.model.blockSignals(False)
+        other = self.compare.currentText()
+        self.compare.blockSignals(True)
+        self.compare.clear()
+        self.compare.addItems([curvefit.NO_COMPARE] + sorted(models, key=str.lower))
+        self.compare.setCurrentText(other if other in models else curvefit.NO_COMPARE)
+        self.compare.blockSignals(False)
         self._model_changed()
 
     def _model_changed(self, *_):
@@ -415,6 +576,8 @@ class FitPanel(QWidget):
                 chk.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
                 chk.setCheckState(Qt.Unchecked)
                 self.table.setItem(r, c, chk)
+            for c in (4, 5):
+                self.table.setItem(r, c, QTableWidgetItem(""))
         self._loading = False
         if emit:
             self.changed.emit()
@@ -422,9 +585,10 @@ class FitPanel(QWidget):
     def _item_changed(self, item):
         if self._loading:
             return
-        if item.column() == 1:
+        if item.column() in (1, 4, 5):
             try:
-                float(item.text())
+                if item.column() == 1 or item.text().strip():
+                    float(item.text().replace(",", "."))
                 item.setForeground(self.palette().text())
             except ValueError:
                 item.setForeground(Qt.red)
@@ -445,9 +609,16 @@ class FitPanel(QWidget):
                 start = float(self.table.item(r, 1).text())
             except ValueError:
                 start = None
+            limits = []
+            for c in (4, 5):
+                it = self.table.item(r, c)
+                try:
+                    limits.append(float(it.text().replace(",", ".")) if it and it.text().strip() else None)
+                except ValueError:
+                    limits.append(None)
             out[self.table.item(r, 0).text()] = {
                 "start": start, "fixed": self.table.item(r, 2).checkState() == Qt.Checked,
-                "shared": self.table.item(r, 3).checkState() == Qt.Checked}
+                "shared": self.table.item(r, 3).checkState() == Qt.Checked, "min": limits[0], "max": limits[1]}
         return out
 
     def options(self):
@@ -457,7 +628,8 @@ class FitPanel(QWidget):
                                    band=self.band.currentText(), level=self.level.currentText(),
                                    curve_colour=self.colour.currentText(), curve_range=self.range.currentText(),
                                    band_colour=self.band_colour.currentText(),
-                                   line_width=self.width.value(), interpolate=self.interp.text())
+                                   line_width=self.width.value(), interpolate=self.interp.text(),
+                                   weighting=self.weighting.currentText(), compare=self.compare.currentText())
 
     # project files
     def state(self):
@@ -465,7 +637,8 @@ class FitPanel(QWidget):
                 "params": self.param_state(), "band": self.band.currentText(), "level": self.level.currentText(),
                 "colour": self.colour.currentText(), "range": self.range.currentText(),
                 "band_colour": self.band_colour.currentText(),
-                "width": self.width.value(), "interpolate": self.interp.text()}
+                "width": self.width.value(), "interpolate": self.interp.text(),
+                "weighting": self.weighting.currentText(), "compare": self.compare.currentText()}
 
     def set_state(self, s):
         if s.get("model") in self.models:
@@ -479,7 +652,12 @@ class FitPanel(QWidget):
                     self.table.item(r, 1).setText(f"{p['start']:g}")
                 self.table.item(r, 2).setCheckState(Qt.Checked if p.get("fixed") else Qt.Unchecked)
                 self.table.item(r, 3).setCheckState(Qt.Checked if p.get("shared") else Qt.Unchecked)
+                for c, key in ((4, "min"), (5, "max")):
+                    v = p.get(key)
+                    self.table.item(r, c).setText("" if v is None else f"{float(v):g}")
         self._loading = False
+        self.weighting.setCurrentText(s.get("weighting", curvefit.WEIGHTINGS[0]))
+        self.compare.setCurrentText(s.get("compare", curvefit.NO_COMPARE) or curvefit.NO_COMPARE)
         for key, w in (("band", self.band), ("level", self.level), ("colour", self.colour), ("range", self.range),
                        ("band_colour", self.band_colour)):
             if key in s:
@@ -969,6 +1147,27 @@ class GraphPanel(QWidget):
         pal_row = QHBoxLayout()
         pal_row.addWidget(self.palette, 1)
         pal_row.addWidget(manage)
+        # ◀ ▶: the first group starts at an earlier or later palette colour (lighter or darker with
+        # palettes such as Viridis, Blues or Grayscale)
+        self.palette_start = QSpinBox(minimum=1, maximum=len(P.palettes_lib.palette("Viridis")), value=1)
+        self.palette_start.setWrapping(True)
+        self.palette_start.setButtonSymbols(QSpinBox.NoButtons)
+        self.palette_start.setAlignment(Qt.AlignCenter)
+        self.palette_start.setPrefix("from colour ")
+        self.palette_start.setToolTip("The palette colour the first group gets; the others follow it.")
+        shift_row = QHBoxLayout()
+        for text, tip, step in (("◀", "Start one colour earlier in the palette (with Viridis, Blues, Grayscale "
+                                      "and similar: darker)", -1),
+                                ("▶", "Start one colour later in the palette (with Viridis, Blues, Grayscale "
+                                      "and similar: lighter)", 1)):
+            b = QToolButton(text=text, toolTip=tip)
+            b.setAutoRepeat(True)
+            b.clicked.connect(lambda _=False, st=step: self.palette_start.stepBy(st))
+            shift_row.addWidget(b)
+            if step < 0:
+                shift_row.addWidget(self.palette_start, 1)
+        self.palette_start.valueChanged.connect(self._changed)
+        self.palette.currentTextChanged.connect(self._palette_length)
         self.save_palette = QPushButton("Save these colours as a palette…")
         self.save_palette.setToolTip("Keep the colours of this graph (including your own picks) as a palette "
                                      "for other graphs.")
@@ -994,6 +1193,7 @@ class GraphPanel(QWidget):
         box, form = form_box("Colours")
         self.colours_box = box
         form.addRow("Groups", pal_row)
+        form.addRow("", shift_row)
         form.addRow("No groups", self.single_color)
         form.addRow("", self.swatches)
         form.addRow("", self.save_palette)
@@ -1043,6 +1243,14 @@ class GraphPanel(QWidget):
             w.currentTextChanged.connect(self._changed)
         form.addRow("Point opacity", self.point_alpha)
         form.addRow("Point spread", self.jitter)
+        self.xy_alpha = QSpinBox(minimum=10, maximum=100, singleStep=5, value=90, suffix=" %")
+        self.xy_alpha.setToolTip("Opacity of the points: overlapping points show darker.")
+        self.xy_jitter = QSpinBox(minimum=0, maximum=50, singleStep=5, value=0, suffix=" %")
+        self.xy_jitter.setToolTip("Sideways spread of the points at one X value, as a share of the gap to the next "
+                                  "X value (0 %: none). Only the drawing moves: fits and statistics use the true X. "
+                                  "Use it only when X has a few fixed levels (doses, time points).")
+        form.addRow("Point opacity", self.xy_alpha)
+        form.addRow("Point spread", self.xy_jitter)
         form.addRow("XY symbols", self.xy_markers)
         self.xy_hollow = QCheckBox("Open symbols")
         self.xy_line = combo(P.XY_LINES)
@@ -1093,7 +1301,7 @@ class GraphPanel(QWidget):
         for w in (self.y_band_min, self.y_band_max, self.x_band_min, self.x_band_max, self.heat_min, self.heat_max):
             w.editingFinished.connect(self._changed)
         self.tol_value.valueChanged.connect(self._changed)
-        for w in (self.legend_cols, self.bar_width, self.point_alpha, self.jitter):
+        for w in (self.legend_cols, self.bar_width, self.point_alpha, self.jitter, self.xy_alpha, self.xy_jitter):
             w.valueChanged.connect(self._changed)
         for w in (self.break_from, self.break_to):
             w.editingFinished.connect(self._changed)
@@ -1194,8 +1402,9 @@ class GraphPanel(QWidget):
            "and estimation graphs have their own summary.")
         av(self.graph_form, self.error, kind not in ("Box", "Violin") and means and not own,
            "No error bars on this graph type (or XY shows all points: choose Means in 'Show').")
-        self.cat_box.setVisible(categorical or own)
-        self.cat_form.setRowVisible(self.x_order_row, kind != "Survival")
+        series = kind in ("XY", "XY two Y axes", "Histogram")       # groups only, no category axis
+        self.cat_box.setVisible(categorical or own or (series and self.group_order.count() > 0))
+        self.cat_form.setRowVisible(self.x_order_row, kind != "Survival" and not series)
         self.cont_box.setVisible(kind == "Contingency")
         self.surv_box.setVisible(kind == "Survival")
         self.est_box.setVisible(kind == "Estimation")
@@ -1217,7 +1426,7 @@ class GraphPanel(QWidget):
         av(self.y_form, self.y_marks, not own, "Not for contingency, survival and estimation graphs.")
         numeric_x = xy or kind in ("Histogram", "Survival")
         why_x = ("For graphs with numbers on the X axis (XY, histogram, survival). "
-                 "Here the X axis holds categories: order them in Format › Graph › Categories.")
+                 "Here the X axis holds categories: order them in Format › Data › Categories.")
         for row in (self.x_range_row, self.x_ticks_row, self.x_marks):
             av(self.x_form, row, numeric_x, why_x)
         av(self.x_form, self.log_x_row, xy, XYONLY)
@@ -1260,6 +1469,9 @@ class GraphPanel(QWidget):
         f.setRowVisible(self.jitter, categorical or kind == "Estimation")
         for w in (self.xy_markers, self.xy_hollow, self.xy_line, self.xy_line_black):
             f.setRowVisible(w, xy)
+        all_points = xy and self.xy_display.currentText() == "All points"
+        for w in (self.xy_alpha, self.xy_jitter):
+            f.setRowVisible(w, all_points)
         for w in (self.cap_size, self.error_colour):
             av(f, w, kind in ("Bar", "Scatter dot", "XY", "XY two Y axes"),
                "For graphs with error bars (bar, scatter dot, XY).")
@@ -1328,12 +1540,29 @@ class GraphPanel(QWidget):
         return s
 
     def _manage_colours(self):
-        from .palette_dialog import PaletteDialog, fill_color_combo, fill_palette_combo
+        from .palette_dialog import PaletteDialog
         PaletteDialog(self).exec()
+        self.reload_colours()
+        self._changed()
+
+    def _palette_length(self, *_):
+        """The start can be any colour of the chosen palette."""
+        from .. import palettes as pal_lib
+        n = len(pal_lib.palette(self.palette.currentText()))
+        self.palette_start.blockSignals(True)
+        self.palette_start.setMaximum(max(n, 1))
+        self.palette_start.blockSignals(False)
+
+    def reload_colours(self):
+        """Fill the palette and colour lists again (after palettes were added or changed)."""
+        from .palette_dialog import fill_color_combo, fill_palette_combo
         pal, col = self.palette.currentText(), self.single_color.currentText()
+        for combo in (self.palette, self.single_color):
+            combo.blockSignals(True)
         fill_palette_combo(self.palette, pal)
         fill_color_combo(self.single_color, col)
-        self._changed()
+        for combo in (self.palette, self.single_color):
+            combo.blockSignals(False)
 
     def _save_palette(self):
         from .. import palettes as lib
@@ -1360,6 +1589,7 @@ class GraphPanel(QWidget):
         self.x_order.set_levels(x_levels)
         self.group_order.set_levels(group_levels)
         self.cat_form.setRowVisible(self.group_order_row, bool(group_levels))
+        self._update()                     # XY and histograms show the box only when there are groups
 
     def set_state(self, s):
         self.blockSignals(True)
@@ -1391,9 +1621,11 @@ class GraphPanel(QWidget):
             self.legend_pos = list(s.get("legend_pos") or [])
         if "y2_series" in s:
             self._y2_wanted = [str(v) for v in s.get("y2_series") or []]
-            for i in range(self.y2_list.count()):
+            self.y2_list.blockSignals(True)      # the list may still show another graph's series:
+            for i in range(self.y2_list.count()):     # ticking them must not count as the user's choice
                 it = self.y2_list.item(i)
                 it.setCheckState(Qt.Checked if it.text() in self._y2_wanted else Qt.Unchecked)
+            self.y2_list.blockSignals(False)
         if "categories" in s:          # a style (saved defaults) has no categories: keep the current ones
             cats = s.get("categories") or {}
             self.x_order.set_state(cats.get("x"))

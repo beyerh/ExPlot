@@ -142,6 +142,7 @@ class PlotSpec:
     # appearance
     style: str = "ExPlot"
     palette: str = "Viridis"                     # groups (ExPlot 0.8 default)
+    palette_start: int = 1                       # the palette colour of the first group
     single_color: str = "Black"                  # no groups: one colour, or palettes_lib.PER_CATEGORY
     colors: dict = field(default_factory=dict)   # {group: "#rrggbb"} overrides
     bar_style: str = "Filled"
@@ -184,6 +185,8 @@ class PlotSpec:
     jitter: float = 1.0                          # × the default spread of the points
     xy_markers: str = "Circles"
     xy_hollow: bool = False                      # open symbols (white inside, coloured edge)
+    xy_alpha: float = 0.9                        # XY "All points": opacity of the points
+    xy_jitter: float = 0.0                       # XY "All points": sideways spread, share of the gap between X values
     xy_line: str = "Solid"                       # style of connecting lines (XY_LINES)
     xy_line_black: bool = False
     xy_error_style: str = "Error bars"           # XY mean ± error: bars, a shaded band, or both
@@ -301,7 +304,8 @@ ERR = "__error__"     # long-data column with the precomputed error of each poin
 
 def long_data(df, spec):
     """Data in long form: (frame, x column, value column, hue column or None)."""
-    ys = [c for c in spec.y if c in df.columns]
+    errs = {spec.error_col, *spec.error_cols.values()} - {""}
+    ys = [c for c in spec.y if c in df.columns and (c not in errs or len(spec.y) == 1)]   # errors are not values
     if not spec.x or spec.x not in df.columns or not ys:
         raise ValueError("Choose an X column and at least one Y column.")
     if len(ys) > 1:
@@ -519,13 +523,33 @@ def _axes(ax, spec, xy):
             ax.xaxis.set_major_locator(MultipleLocator(spec.x_step))
 
 
+def _colour_slots(spec, names):
+    """Palette position of each name.  A hidden category or group keeps its position (GraphPad does the
+    same), so hiding one does not change the colours of the others; names the saved order does not know
+    (or no saved order): one after the other."""
+    names = [str(n) for n in names]
+    for key in ("group", "x"):
+        cfg = spec.categories.get(key) or {}
+        order = cfg.get("order") or []
+        if not cfg.get("hidden") or not order:
+            continue
+        rename = {str(k): str(v) for k, v in (cfg.get("rename") or {}).items() if str(v).strip()}
+        slot = {rename.get(str(o), str(o)): i for i, o in enumerate(order)}
+        if all(n in slot for n in names):
+            return [slot[n] for n in names]
+    return list(range(len(names)))
+
+
 def group_colors(spec, names, grouped=True):
-    """Colour of every name: its own colour if set, else the palette (groups) or the single colour."""
+    """Colour of every name: its own colour if set, else the palette (groups) or the single colour.
+    ``palette_start``: the palette colour the first group gets (the ◀ ▶ buttons)."""
     if grouped or spec.single_color == palettes_lib.PER_CATEGORY:
         base = palettes_lib.palette(spec.palette)
+        shift = max(int(spec.palette_start or 1) - 1, 0)
+        slots = _colour_slots(spec, names)
     else:
-        base = [palettes_lib.color(spec.single_color)]
-    return [spec.colors.get(str(n), base[i % len(base)]) for i, n in enumerate(names)]
+        base, shift, slots = [palettes_lib.color(spec.single_color)], 0, [0] * len(names)
+    return [spec.colors.get(str(n), base[(i + shift) % len(base)]) for i, n in zip(slots, names)]
 
 
 def _text_scale(spec):
@@ -582,6 +606,21 @@ def _cells(data, x, value, hue, order, hue_order):
 # ----------------------------------------------------------------------------
 # Category order, hiding and renaming
 # ----------------------------------------------------------------------------
+
+def _shown_groups(data, value, hue, spec):
+    """Groups (series) of XY, two-axis and histogram graphs: hidden ones left out, renamed, in the user's
+    order (a categorical column, which the drawing follows)."""
+    cfg = spec.categories.get("group")
+    if not cfg:
+        return data
+    data = apply_categories(data, hue, cfg)
+    if data[value].notna().sum() == 0:
+        raise ValueError("All groups are hidden (Format › Data › Categories).")
+    levels = ordered(st._level_order(data[hue]), cfg)
+    data = data.copy()
+    data[hue] = pd.Categorical(data[hue], categories=levels)
+    return data
+
 
 def apply_categories(data, col, cfg):
     """Leave out hidden categories and rename the others (keys are str(original value))."""
@@ -781,11 +820,16 @@ def _categorical(ax, data, x, value, hue, spec, order, hue_order):
                                                                           spec.point_custom or "black")
             point_kw["palette"] = {k: one for k in pal}
         group_dots = kind != "Scatter dot" and spec.point_colour == "Group colour"
-        sns.stripplot(**point_kw, dodge=bool(hue), jitter=(0.12 if not hue else 0.08) * spec.jitter,
-                      size=spec.point_size * (1.0 if kind == "Scatter dot" else 0.9),
-                      alpha=0.85 if kind == "Scatter dot" else spec.point_alpha,
-                      linewidth=0.4 if kind == "Scatter dot" or group_dots or spec.point_colour == "White" else 0,
-                      edgecolor="black", zorder=3, marker=POINT_MARKERS.get(spec.point_marker, "o"))
+        saved = np.random.get_state()      # seaborn spreads the points with NumPy's global generator:
+        np.random.seed(0)                  # a fixed seed, so the points stay put between redraws
+        try:
+            sns.stripplot(**point_kw, dodge=bool(hue), jitter=(0.12 if not hue else 0.08) * spec.jitter,
+                          size=spec.point_size * (1.0 if kind == "Scatter dot" else 0.9),
+                          alpha=0.85 if kind == "Scatter dot" else spec.point_alpha,
+                          linewidth=0.4 if kind == "Scatter dot" or group_dots or spec.point_colour == "White" else 0,
+                          edgecolor="black", zorder=3, marker=POINT_MARKERS.get(spec.point_marker, "o"))
+        finally:
+            np.random.set_state(saved)
     if kind == "Scatter dot":
         w = 0.25 / max(n_hue, 1) * (2 if not hue else 1.6)
         for xc, _, _, v in _cells(data, x, value, hue, order, hue_order):
@@ -819,14 +863,36 @@ def _categorical(ax, data, x, value, hue, spec, order, hue_order):
     return names
 
 
+def _labels_fit(ax, spec, order):
+    """Whether the X labels fit side by side: their rendered widths against the space between the ticks
+    (the plot is spec.width inches wide), with a small gap between neighbours."""
+    labels = [lab for lab in ax.get_xticklabels() if lab.get_text()]
+    n = max(len(order), len(labels), 1)
+    try:
+        renderer = ax.figure.canvas.get_renderer()
+        widths = [lab.get_window_extent(renderer).width / ax.figure.dpi for lab in labels]
+        ticks = sorted(ax.get_xticks())
+        lo, hi = ax.get_xlim()
+        span = abs(hi - lo) or 1.0
+        gaps = [abs(b - a) / span * spec.width for a, b in zip(ticks, ticks[1:])] or [spec.width / n]
+    except Exception:                       # no renderer: about 0.09 in per character at 10 pt
+        widths = [len(plain(str(c))) * 0.09 * spec.font_size / 10 for c in order]
+        gaps = [spec.width / n] * max(n - 1, 1)
+    if not widths:
+        return True
+    gap = 0.06 * spec.font_size / 10
+    if len(widths) == 1:
+        return widths[0] <= spec.width
+    step = min(gaps)
+    return all((wa + wb) / 2 + gap <= step for wa, wb in zip(widths, widths[1:]))
+
+
 def _label_angle(ax, spec, order):
     if isinstance(ax, Swapped):        # categories on the Y axis: labels stay horizontal
         return
     angle = spec.label_angle
-    if angle == "Auto":   # turn when the labels would not fit side by side (~0.075 in per character)
-        longest = max((len(plain(str(c))) for c in order), default=0)
-        fits = longest * len(order) * 0.075 * spec.font_size / 10 <= spec.width
-        angle = "Horizontal" if fits else "Vertical"      # Angled only when chosen
+    if angle == "Auto":
+        angle = "Horizontal" if _labels_fit(ax, spec, order) else "Vertical"      # Angled only when chosen
     for lab in ax.get_xticklabels():
         if angle == "Vertical":
             lab.set_rotation(90)
@@ -835,6 +901,31 @@ def _label_angle(ax, spec, order):
             lab.set_rotation(45)
             lab.set_ha("right")
             lab.set_rotation_mode("anchor")
+
+
+def replicate_means(data, x, value, hue, replicate):
+    """One value per replicate in each condition (their mean) when a replicate has several values there
+    (technical replicates, cells of one animal); None when every replicate already has one value."""
+    if not replicate or replicate not in data.columns or replicate in (x, value, hue):
+        return None
+    keys = [x] + ([hue] if hue else []) + [replicate]
+    d = data.dropna(subset=[value])
+    counts = d.groupby(keys, observed=True, sort=False)[value].size()
+    if counts.empty or counts.max() <= 1:
+        return None
+    means = d.groupby(keys, observed=True, sort=False)[value].mean().reset_index()
+    for k in (x, hue):
+        if k and isinstance(data[k].dtype, pd.CategoricalDtype):
+            means[k] = pd.Categorical(means[k], categories=data[k].cat.categories)
+    return means, int(counts.max()), int(d[replicate].nunique())
+
+
+def reference_value(spec):
+    """The fixed value of "Each vs a fixed value": typed, or 100 after % of control, 1 after a fold change, else 0."""
+    try:
+        return float(str(spec.stats_settings.get("ref_value", "")).replace(",", "."))
+    except ValueError:
+        return {"% of control": 100.0, "Fold change vs control": 1.0}.get(spec.normalize, 0.0)
 
 
 def _reference_test(spec, data, x, hue, superplot):
@@ -891,14 +982,31 @@ def _superplot(ax, data, x, value, rep, spec, order):
     return reps, means
 
 
+def _given_error(data, x, hue, cat, h, v):
+    """The error from the Error column when a bar has one value (a mean typed with its SD or SEM)."""
+    if ERR not in data.columns or len(v) != 1:
+        return None
+    sel = data[data[x] == cat] if h is None else data[(data[x] == cat) & (data[hue] == h)]
+    e = pd.to_numeric(sel[ERR], errors="coerce").dropna()
+    return float(abs(e.iloc[0])) if len(e) else None
+
+
+def _cell_bounds(data, x, hue, cat, h, v, spec):
+    e = _given_error(data, x, hue, cat, h, v)
+    if e is not None:
+        return float(v[0]), float(v[0]) - e, float(v[0]) + e
+    return bounds(v, spec.error, spec.center)
+
+
 def _error_bars(ax, data, x, value, hue, order, hue_order, spec, cap, colours=None):
     if spec.error == "None":
         return
     for xc, cat, h, v in _cells(data, x, value, hue, order, hue_order):
-        if len(v) < 2:
+        given = _given_error(data, x, hue, cat, h, v)
+        if len(v) < 2 and given is None:
             continue
         col = (colours or {}).get(h if hue else cat, "black") if spec.error_colour == "Group colour" else "black"
-        c, lo, hi = bounds(v, spec.error, spec.center)
+        c, lo, hi = _cell_bounds(data, x, hue, cat, h, v, spec)
         if spec.kind == "Bar" and spec.error_up:     # ExPlot: upward only, the bar shows the rest
             lo = c
         ax.errorbar([xc], [c], yerr=[[c - lo], [hi - c]], fmt="none", ecolor=col, elinewidth=spec.line_width,
@@ -911,11 +1019,11 @@ def _error_bars(ax, data, x, value, hue, order, hue_order, spec, cap, colours=No
 def _position_tops(data, x, value, hue, order, hue_order, spec):
     """Highest drawn point (value, or the top of the error bar) at every x position."""
     tops = {}
-    for xc, _, _, v in _cells(data, x, value, hue, order, hue_order):
+    for xc, cat, h, v in _cells(data, x, value, hue, order, hue_order):
         if not len(v):
             continue
         top = v.max() if (spec.show_points or spec.kind in ("Box", "Violin", "Scatter dot")) else -np.inf
-        tops[xc] = max(top, bounds(v, spec.error, spec.center)[2])
+        tops[xc] = max(top, _cell_bounds(data, x, hue, cat, h, v, spec)[2])
     return tops
 
 
@@ -1128,6 +1236,27 @@ def xy_linestyle(spec, i):
     return _LINESTYLES.get(spec.xy_line, "-")
 
 
+def _xy_spread(xv, all_x, spec, seed):
+    """X positions for XY "All points" with a small sideways spread, so replicates at one X level do not
+    hide each other.  The spread is ``spec.xy_jitter`` of the smallest gap between X levels (a factor on
+    a log axis); only the drawing moves, fits and statistics keep the true X.  Fixed seed: every redraw
+    is the same."""
+    if not spec.xy_jitter or len(xv) == 0:
+        return xv
+    log = spec.log_x
+    levels = np.unique(all_x[np.isfinite(all_x) & ((all_x > 0) if log else True)])
+    if log:
+        levels = np.log10(levels)
+    gaps = np.diff(levels)
+    gaps = gaps[gaps > 0]
+    if len(gaps) == 0:
+        return xv
+    width = min(spec.xy_jitter, 0.5) * gaps.min()
+    off = (np.random.default_rng(1000 + seed).random(len(xv)) - 0.5) * width
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return xv * 10 ** off if log else xv + off
+
+
 def _xy_symbols(artist, spec, color, classic):
     """Filled or open symbols on a Line2D (errorbar / plot)."""
     if spec.xy_hollow:
@@ -1190,13 +1319,14 @@ def _xy(ax, data, x, value, hue, spec, models):
             if spec.connect_means:
                 ax.plot(xs, c, **line_kw)
         else:
+            px = _xy_spread(sub[x].to_numpy(float), data[x].to_numpy(float), spec, gi)
             if spec.xy_hollow:
-                ax.scatter(sub[x], sub[value], s=ms ** 2, marker=marker, facecolor="white", edgecolor=color,
-                           linewidth=max(0.8, spec.line_width), alpha=0.9, label=label, zorder=3)
+                ax.scatter(px, sub[value], s=ms ** 2, marker=marker, facecolor="white", edgecolor=color,
+                           linewidth=max(0.8, spec.line_width), alpha=spec.xy_alpha, label=label, zorder=3)
             else:
-                ax.scatter(sub[x], sub[value], s=ms ** 2, marker=marker, color=color,
+                ax.scatter(px, sub[value], s=ms ** 2, marker=marker, color=color,
                            edgecolor="none" if classic else "black", linewidth=0 if classic else 0.5,
-                           alpha=0.9, label=label, zorder=3)
+                           alpha=spec.xy_alpha, label=label, zorder=3)
             if spec.connect_means:
                 m = sub.groupby(x)[value].agg("median" if spec.center == "Median" else "mean").sort_index()
                 ax.plot(m.index, m.to_numpy(), **line_kw)
@@ -1413,7 +1543,7 @@ def _heatmap(fig, ax, df, data, x, value, hue, spec):
         vmin, vmax, center = -1, 1, 0
         label = "Spearman ρ" if method == "spearman" else "Pearson r"
         lines += [f"{label} correlation matrix (pairwise complete observations)", ""]
-        test = sstats.spearmanr if method == "spearman" else sstats.pearsonr
+        test = st.spearman if method == "spearman" else sstats.pearsonr
         corr_rows = []
         lines.append(f"  {'Pair':<34}{'n':>5}{label.split()[1]:>9}{'p':>12}")
         for a_i, a in enumerate(cols):
@@ -1561,13 +1691,14 @@ def _dual(fig, ax, data, x, value, hue, spec):
         rows = [(xv, *bounds(v[value].to_numpy(float), spec.error, spec.center)) for xv, v in sub.groupby(x)]
         xs, c, lo, hi = (np.array(t) for t in zip(*rows))
         if spec.xy_display == "All points":
+            px = _xy_spread(sub[x].to_numpy(float), d[x].to_numpy(float), spec, i)
             if spec.xy_hollow:
-                h = a.scatter(sub[x], sub[value], s=ms ** 2, marker=marker, facecolor="white", edgecolor=color,
-                              linewidth=max(0.8, spec.line_width), zorder=3, label=str(g))
+                h = a.scatter(px, sub[value], s=ms ** 2, marker=marker, facecolor="white", edgecolor=color,
+                              linewidth=max(0.8, spec.line_width), zorder=3, label=str(g), alpha=spec.xy_alpha)
             else:
-                h = a.scatter(sub[x], sub[value], s=ms ** 2, marker=marker, color=color,
+                h = a.scatter(px, sub[value], s=ms ** 2, marker=marker, color=color,
                               edgecolor="none" if classic else "black", linewidth=0 if classic else 0.5, zorder=3,
-                              label=str(g))
+                              label=str(g), alpha=spec.xy_alpha)
         else:
             if band and spec.error != "None":
                 ok = np.isfinite(lo) & np.isfinite(hi)
@@ -1683,11 +1814,17 @@ def render(df, spec, fig, models=None, placement=None):
                            x_label=spec.x_label or (label.format(value) if spec.kind == "Histogram" else ""))
     if data[value].notna().sum() == 0:
         raise ValueError(f"'{value}' contains no numbers.")
+    if hue and spec.kind in ("Histogram", "XY", "XY two Y axes"):
+        data = _shown_groups(data, value, hue, spec)
     if spec.kind == "Histogram":
         result.groups, result.analysis = _histogram(ax, data, x, value, hue, spec)
         _axes(ax, spec, xy=True)
+        from .provenance import with_footer
+        result.analysis = with_footer(result.analysis)
     elif spec.kind == "Heatmap":
         result.analysis = _heatmap(fig, ax, df, data, x, value, hue, spec)
+        from .provenance import with_footer
+        result.analysis = with_footer(result.analysis)
     elif spec.kind == "XY two Y axes":
         result.groups, result.analysis = _dual(fig, ax, data, x, value, hue, spec)
     elif spec.kind == "XY":
@@ -1699,7 +1836,7 @@ def render(df, spec, fig, models=None, placement=None):
         if hue:
             data = apply_categories(data, hue, spec.categories.get("group"))
         if data[value].notna().sum() == 0:
-            raise ValueError("All categories are hidden (Format › Graph › Categories).")
+            raise ValueError("All categories are hidden (Format › Data › Categories).")
         order = ordered(st._level_order(data[x]), spec.categories.get("x"))
         hue_order = ordered(st._level_order(data[hue]), spec.categories.get("group")) if hue else []
         real_ax = ax
@@ -1707,25 +1844,45 @@ def render(df, spec, fig, models=None, placement=None):
             ax = Swapped(ax)
         superplot = (spec.kind == "Scatter dot" and not hue and spec.replicate and spec.replicate in data.columns)
         stats_data, settings = data, spec.stats_settings
+        pooled = None
         if superplot:
             result.groups, stats_data = _superplot(ax, data, x, value, spec.replicate, spec, order)
             result.grouped = True
             settings = {**settings, "subject_col": spec.replicate}
         else:
             result.groups = _categorical(ax, data, x, value, hue, spec, order, hue_order)
+            pooled = replicate_means(data, x, value, hue, spec.replicate)
+            if pooled is not None:
+                stats_data = pooled[0]
             if spec.replicate and spec.replicate in data.columns and spec.replicate not in (x, value, hue) and (
                     settings.get("test_type") in st.PAIRED_TWO_SAMPLE
-                    or settings.get("anova_type") in st.REPEATED_OMNIBUS):
+                    or settings.get("anova_type") in st.REPEATED_OMNIBUS
+                    or (hue and settings.get("grouped_analysis") == st.GROUPED_TWO_WAY_RM)):
                 settings = {**settings, "subject_col": spec.replicate}     # match paired values by ID
         _axes(ax, spec, xy=False)
         ref_test = _reference_test(spec, data, x, hue, superplot)
-        if spec.stats and ref_test is not None:
-            control, mu = ref_test
+        vs_value = spec.stats_settings.get("comparisons") == st.COMPARE_VALUE
+        keys = [x] + ([hue] if hue else [])
+        summary_only = (ERR in data.columns and data[ERR].notna().any()
+                        and data.dropna(subset=[value]).groupby(keys, observed=True).size().max() == 1)
+        if spec.stats and summary_only:
+            result.stats = st.StatsResult(x_col=x, value_col=value, hue_col=hue, alpha=0.05, settings={})
+            result.stats.error = ("Each bar is one summary value (a mean with its SD or SEM), so the graph has no "
+                                  "individual values to test. Analyze › t-test or ANOVA from mean, SD and n tests "
+                                  "them from the means, SDs and n.")
+        elif spec.stats and (ref_test is not None or vs_value):
+            control, mu = ref_test if ref_test is not None else (None, None)
+            if vs_value:
+                mu = reference_value(spec)
             result.stats = st.one_sample_vs_reference(
                 stats_data, x, value, control, mu, x_order=order,
                 alpha=float(spec.stats_settings.get("alpha_level", 0.05)),
                 value_label=plain(spec.y_label) or value, x_label=plain(spec.x_label) or x,
-                alternative=spec.stats_settings.get("alternative", "two-sided"))
+                alternative=spec.stats_settings.get("alternative", "two-sided"),
+                hue_col=hue, hue_order=hue_order,
+                test=spec.stats_settings.get("one_sample_test", st.ONE_SAMPLE_TESTS[0]),
+                normalised=ref_test is not None or spec.normalize in ("% of control", "Fold change vs control"),
+                zeros=spec.stats_settings.get("wilcoxon_zeros", st.ZEROS_WILCOXON))
             _draw_brackets(ax, result.stats, data, x, value, hue, order, hue_order, spec)
         elif spec.stats:
             def run_stats(changes=None, _d=stats_data, _s=settings):
@@ -1735,12 +1892,20 @@ def render(df, spec, fig, models=None, placement=None):
             result.stats = run_stats()
             result.rerun = run_stats
             if superplot:
-                n_rep = stats_data[spec.replicate].nunique()
+                per = stats_data.groupby(x, observed=True)[spec.replicate].nunique()
+                n_rep = f"{per.min()}" if per.min() == per.max() else f"{per.min()}–{per.max()}"
                 result.stats.notes.insert(0, (
                     f"SuperPlot: the statistics compare the {n_rep} replicate means per condition (one value per "
                     f"'{spec.replicate}'), not the individual values, so n = number of replicates. Paired tests "
                     f"match the conditions by replicate (Lord et al. 2020, J Cell Biol 219:e202001064)."))
             _draw_brackets(ax, result.stats, data, x, value, hue, order, hue_order, spec)
+        if pooled is not None and result.stats is not None:
+            result.stats.notes.insert(0, (
+                f"Replicates: '{spec.replicate}' has up to {pooled[1]} values per condition, so the statistics "
+                f"use the mean of each replicate (one value per '{spec.replicate}' and condition; n = number of "
+                f"replicates, {pooled[2]} in all). Testing every value would treat repeated measurements of "
+                "one replicate as independent and make p values too small (pseudoreplication; Lord et al. "
+                "2020). The graph still shows all values."))
         if spec.y_max is not None:     # the user's limit wins over room for brackets
             ax.set_ylim(top=spec.y_max)
         ax = real_ax
@@ -1775,6 +1940,8 @@ def _own_kind(fig, ax, df, spec, result, placement):
     else:
         result.groups, result.analysis = estimation.draw(ax, df, spec)
         result.grouped = False
+    from .provenance import with_footer
+    result.analysis = with_footer(result.analysis)
     _style(ax, spec)            # estimation styles its difference axes itself
     result.axes = axis_info(ax, spec)
     result.size, result.anchor = fit_plot_area(fig, ax, spec, placement)

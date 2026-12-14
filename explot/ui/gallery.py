@@ -99,7 +99,7 @@ class Gallery(QWidget):
         from .. import plotting
         from .. import state as state_lib
         try:
-            df = self.host.book[sheet]
+            df = self.host.data(sheet)
             spec = state_lib.spec_from_state(state, df)
             self.fig.clear()
             res = plotting.render(df, spec, self.fig, self.host.models)

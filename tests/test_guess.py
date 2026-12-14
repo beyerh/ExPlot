@@ -14,24 +14,41 @@ rng = np.random.default_rng(1)
 
 
 def test_example_sheets():
-    expected = {"SEAP_TwoGroups": "Bar", "Multiple_Y_Columns": "Bar", "xy": "XY", "DoseResponseGrouped": "XY",
-                "Histogram_Single": "Histogram", "Histogram_Grouped": "Histogram", "Heatmap_Pivot": "Heatmap",
-                "Heatmap_Corr": "Heatmap", "Heatmap_DrugScreen": "Heatmap", "DualAxis_Columns": "XY two Y axes",
-                "DualAxis_Grouped": "XY two Y axes",
-                "SuperPlot_Replicates": "Scatter dot", "Contingency_Embryos": "Contingency",
-                "Contingency_Cross": "Contingency", "Survival_Lifespan": "Survival",
-                "Estimation_Paired": "Scatter dot"}
+    expected = {"Reporter assay": "Bar", "Several measurements": "Bar", "XY data": "XY", "Dose response": "XY",
+                "Histogram": "Histogram", "Histogram by group": "Histogram", "Heatmap": "Heatmap",
+                "Gene correlation": "Heatmap", "Drug screen": "Heatmap", "Two Y axes": "XY two Y axes",
+                "Two Y axes, cell lines": "XY two Y axes",
+                "Cells from 3 experiments": "Scatter dot", "Embryo phenotypes": "Contingency",
+                "Genetic cross (counts)": "Contingency", "Fly lifespan": "Survival",
+                "Paired animals": "Scatter dot"}
     book = pd.read_excel(SAMPLE, sheet_name=None)
     for sheet, kind in expected.items():
         assert guess(book[sheet])["kind"] == kind, (sheet, guess(book[sheet]))
-    g = guess(book["Survival_Lifespan"])
+    g = guess(book["Fly lifespan"])
     assert (g["x"], g["y"], g["group"]) == ("Days", ["Death"], "Genotype")
-    g = guess(book["Estimation_Paired"])
+    g = guess(book["Paired animals"])
     assert (g["x"], g["replicate"]) == ("Treatment", "Animal")
-    assert guess(book["Heatmap_Corr"])["heat_mode"].startswith("Correlation")
-    g = guess(book["DualAxis_Grouped"])                  # groups on different scales: one on the right
+
+
+def test_new_example_sheets():
+    """Each sheet added for 1.0 opens with the analysis it was made for."""
+    book = pd.read_excel(SAMPLE, sheet_name=None)
+    g = guess(book["Body weight over time"])           # the same mice every week: two-way repeated measures
+    assert (g["x"], g["group"], g["replicate"], g["design"]) == ("Week", "Genotype", "Mouse",
+                                                               "two-way repeated measures")
+    g = guess(book["Western blot"])                    # one value per experiment: not a table of counts
+    assert (g["kind"], g["x"], g["replicate"]) == ("Scatter dot", "Condition", "Experiment")
+    g = guess(book["Published means (SD, n)"])
+    assert (g["kind"], g["y"], g["error"]) == ("Bar", ["Mean"], "SD") and "mean, SD and n" in g["tip"]
+    g = guess(book["qPCR Ct values"])
+    assert g["y"] == ["Ct"] and "ΔΔCt" in g["tip"]
+    assert "volcano" in guess(book["Proteomics KO vs WT"])["tip"]
+    g = guess(book["Glucose tolerance"])
+    assert (g["kind"], g["group"], g["replicate"]) == ("XY", "Diet", "Mouse")
+    assert guess(book["Gene correlation"])["heat_mode"].startswith("Correlation")
+    g = guess(book["Two Y axes, cell lines"])                  # groups on different scales: one on the right
     assert g["group"] == "Cell Line" and g["y2"] == ["CHO"]
-    assert guess(book["DoseResponseGrouped"])["kind"] == "XY"   # groups on one scale stay on one axis
+    assert guess(book["Dose response"])["kind"] == "XY"   # groups on one scale stay on one axis
 
 
 def test_survival_by_name_and_shape():

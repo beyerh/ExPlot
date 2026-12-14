@@ -298,6 +298,15 @@ class FigurePage(QWidget):
     def panels_using(self, gid):
         return sum(p.get("graph") == gid for lay in self.layouts for p in lay["panels"])
 
+    def remove_sheet(self, sheet):
+        """Take the panels made from ``sheet`` out of every figure (the sheet is being deleted)."""
+        self.sync_links()
+        for lay in self.layouts:
+            lay["panels"] = [p for p in lay["panels"] if p.get("sheet") != sheet]
+        self._fill()
+        self.schedule()
+        self.changed.emit()
+
     def unlink(self, gid):
         self.sync_links()
         for lay in self.layouts:
@@ -554,7 +563,7 @@ class FigurePage(QWidget):
         if not self.isVisible() and not getattr(self, "_force", False):
             return
         self.sync_links()
-        self.problems = L.render_layout(self.host.book, self.layout, self.fig, self.host.models, preview=True)
+        self.problems = L.render_layout(self.host.plot_book(), self.layout, self.fig, self.host.models, preview=True)
         lines = [L.width_note(self.layout, self.fig)]
         lines += [f"Panel {L.letter(i, self.layout['letters']) or i + 1}: {m}" for i, m in self.problems]
         self.message.setText("\n".join(x for x in lines if x))

@@ -4,7 +4,7 @@ Data: one row per subject with the time, the event (1 = event happened, 0 = cens
 the end, lost or withdrawn) and optionally a group.  Without an event column every time is an event.
 Statistics: Kaplan–Meier estimate with Greenwood standard errors and log-log confidence intervals,
 median survival (Brookmeyer–Crowley interval), log-rank (Mantel–Cox) or Gehan–Breslow–Wilcoxon test,
-Mantel–Haenszel hazard ratio for two groups, pairwise tests with Holm-Šídák correction.
+Cox hazard ratio (Efron ties) for two groups, pairwise tests with Holm-Šídák correction.
 """
 
 from dataclasses import dataclass
@@ -99,25 +99,62 @@ def compare(groups, test=TESTS[0]):
         E += w * d * n_g / n
         f = w * w * d * (n - d) / (n * n * (n - 1))
         V += f * (np.diag(n_g * n) - np.outer(n_g, n_g))
+    df = k - 1
+    if k == 2 and not test.startswith("Gehan"):        # two groups: SciPy's log-rank test
+        r = sstats.logrank(*[sstats.CensoredData.right_censored(np.asarray(g[0], float), np.asarray(g[1]) == 0)
+                             for g in groups])
+        return float(r.statistic) ** 2, df, float(r.pvalue), O, E, V
     diff = (O - E)[:-1]
     Vr = V[:-1, :-1]
     try:
         chi2 = float(diff @ np.linalg.solve(Vr, diff))
     except np.linalg.LinAlgError:
         chi2 = np.nan
-    df = k - 1
     return chi2, df, float(sstats.chi2.sf(chi2, df)) if np.isfinite(chi2) else np.nan, O, E, V
 
 
 def hazard_ratio(g_ref, g_other, level=0.95):
-    """Mantel–Haenszel hazard ratio of g_other vs g_ref with its confidence interval."""
-    _, _, _, O, E, V = compare([g_other, g_ref])
-    v = V[0, 0]
-    if v <= 0:
+    """Hazard ratio of g_other vs g_ref with its Wald CI, from a Cox proportional-hazards model with the group
+    as the only covariate (Efron's method for tied times, as R's coxph). The log-rank one-step estimate
+    exp((O − E)/V) is biased away from HR = 1 (at HR 4 its CI covers only about 89 %); the Cox estimate is
+    not. Returns NaN when one group has no events (the ratio is then 0 or infinite)."""
+    t = np.r_[np.asarray(g_other[0], float), np.asarray(g_ref[0], float)]
+    e = np.r_[np.asarray(g_other[1], float), np.asarray(g_ref[1], float)] == 1
+    x = np.r_[np.ones(len(g_other[0])), np.zeros(len(g_ref[0]))]
+    if not e[x == 1].any() or not e[x == 0].any():
         return np.nan, np.nan, np.nan
-    b = (O[0] - E[0]) / v
+    times = np.unique(t[e])
+    risk = [t >= ti for ti in times]
+    died = [(t == ti) & e for ti in times]
+
+    def score_info(b):
+        w = np.exp(b * x)
+        u, info = 0.0, 0.0
+        for r, dd in zip(risk, died):
+            d = dd.sum()
+            s0, s1 = w[r].sum(), (w * x)[r].sum()
+            s0d, s1d = w[dd].sum(), (w * x)[dd].sum()
+            u += x[dd].sum()
+            for l in range(d):
+                a = l / d
+                den, num = s0 - a * s0d, s1 - a * s1d
+                u -= num / den
+                info += num / den - (num / den) ** 2          # x² = x for a 0/1 covariate
+        return u, info
+
+    b = 0.0
+    for _ in range(50):
+        u, info = score_info(b)
+        if info <= 0:
+            return np.nan, np.nan, np.nan
+        step = float(np.clip(u / info, -2, 2))
+        b += step
+        if abs(step) < 1e-10:
+            break
+    _, info = score_info(b)
+    se = 1 / np.sqrt(info)
     z = sstats.norm.ppf(0.5 + level / 2)
-    return float(np.exp(b)), float(np.exp(b - z / np.sqrt(v))), float(np.exp(b + z / np.sqrt(v)))
+    return float(np.exp(b)), float(np.exp(b - z * se)), float(np.exp(b + z * se))
 
 
 def prepare(df, spec):
@@ -241,12 +278,12 @@ def draw(ax, df, spec):
         test_note = f"{'Log-rank' if spec.surv_test.startswith('Log') else 'Gehan-Breslow-Wilcoxon'} p {_p_short(p)}"
         if len(groups) == 2:
             hr, lo, hi = hazard_ratio(groups[0], groups[1])
-            lines.append(f"Hazard ratio (Mantel–Haenszel) {labels[1]} vs {labels[0]}: {hr:.3g} "
+            lines.append(f"Hazard ratio (Cox) {labels[1]} vs {labels[0]}: {hr:.3g} "
                          f"(95% CI {lo:.3g} to {hi:.3g})")
             lines.append(f"  > 1: events happen faster in '{labels[1]}'.")
             if np.isfinite(hr):
                 sm.stat += f"  ·  hazard ratio {hr:.3g} ({lo:.3g} to {hi:.3g})"
-                sm.notes.append((f"Hazard ratio (Mantel–Haenszel) of '{labels[1]}' vs '{labels[0]}': above 1, "
+                sm.notes.append((f"Hazard ratio (Cox) of '{labels[1]}' vs '{labels[0]}': above 1, "
                                  f"events happen faster in '{labels[1]}'.", "info"))
         else:
             pairs = [(i, j) for i in range(len(groups)) for j in range(i + 1, len(groups))]

@@ -5,10 +5,10 @@ Like Prism's navigator: a sheet shows how many graphs were made from it, the gra
 of its own; ``host`` (the main window) owns the project and is asked to do everything.
 """
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPalette, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QLabel, QLineEdit, QMenu, QStyle, QStyledItemDelegate, QTreeWidget,
+    QAbstractItemView, QLabel, QLineEdit, QMenu, QStyle, QStyledItemDelegate, QToolTip, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -21,6 +21,17 @@ STATE_ROLE = Qt.UserRole + 4     # "shown" (open now), "related" (same sheet), "
 GROUPS = (("graphs", "Graphs"), ("figures", "Figures"), ("sheets", "Data sheets"))
 KIND_ICON = {"Bar": "▮", "Box": "▭", "Violin": "◊", "Scatter dot": "⁘", "XY": "⟋", "XY two Y axes": "⟋",
              "Histogram": "▙", "Heatmap": "▦", "Contingency": "▤", "Survival": "⌐", "Estimation": "↕"}
+
+
+HEADER_TIPS = {"sheets": "Add data: from a file, from the clipboard or an empty sheet",
+               "graphs": "New graph of the current sheet",
+               "figures": "New figure"}
+
+
+def plus_rect(row):
+    """Where the small + button of a section header is drawn (row: the item's rectangle)."""
+    size = min(18, row.height() - 4)
+    return QRect(row.right() - 6 - size, row.center().y() - size // 2, size, size)
 
 
 def _scaled(font, f):
@@ -73,6 +84,22 @@ class _Delegate(QStyledItemDelegate):
         p.setFont(font)
         badge = index.data(BADGE_ROLE)
         right = r.right()
+        if kind == "header":                       # the small + button
+            pr = plus_rect(opt.rect)
+            hover = getattr(opt.widget, "hover_plus", None) == index.data(KEY_ROLE)
+            bg = QColor(pal.color(QPalette.Highlight) if hover else fg)
+            bg.setAlpha(60 if hover else 22)
+            p.setPen(Qt.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(pr, 4, 4)
+            pen = QPen(pal.color(QPalette.Text))
+            pen.setWidthF(1.4)
+            p.setPen(pen)
+            c, a = pr.center(), pr.width() // 4
+            p.drawLine(c.x() - a, c.y(), c.x() + a, c.y())
+            p.drawLine(c.x(), c.y() - a, c.x(), c.y() + a)
+            right = pr.left() - 4
+            r = QRect(r.left(), r.top(), right - r.left() + 1, r.height())
         if badge not in (None, ""):
             fm = p.fontMetrics()
             bw = fm.horizontalAdvance(str(badge)) + 12
@@ -125,6 +152,44 @@ class _Tree(QTreeWidget):
         self.setExpandsOnDoubleClick(False)
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setMouseTracking(True)
+        self.hover_plus = None
+
+    def _plus_at(self, pos):
+        """The section key whose + button is at ``pos`` (viewport coordinates), else None."""
+        idx = self.indexAt(pos)
+        if idx.isValid() and idx.data(KIND_ROLE) == "header" and plus_rect(self.visualRect(idx)).adjusted(
+                -3, -3, 3, 3).contains(pos):
+            return idx.data(KEY_ROLE)
+        return None
+
+    def mousePressEvent(self, e):
+        key = self._plus_at(e.position().toPoint())
+        if key and e.button() == Qt.LeftButton:
+            self.nav.plus_menu(key, e.globalPosition().toPoint())
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        key = self._plus_at(e.position().toPoint())
+        if key != self.hover_plus:
+            self.hover_plus = key
+            self.viewport().update()
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        if self.hover_plus:
+            self.hover_plus = None
+            self.viewport().update()
+        super().leaveEvent(e)
+
+    def viewportEvent(self, e):
+        if e.type() == QEvent.ToolTip:
+            key = self._plus_at(e.pos())
+            if key:
+                QToolTip.showText(e.globalPos(), HEADER_TIPS.get(key, ""), self)
+                return True
+        return super().viewportEvent(e)
 
     def _dragged(self):
         it = self.currentItem()
@@ -363,6 +428,7 @@ class Navigator(QWidget):
             m.addAction("Show the data table", lambda: h.show_table(key))
             m.addSeparator()
             m.addAction("Rename sheet…", lambda: h.rename_sheet(key))
+            m.addAction("Replace its data from a file…", lambda: (h.open_sheet(key), h.replace_data_dialog()))
             a = m.addAction("Delete sheet…", lambda: h.delete_sheet(key))
             a.setEnabled(len(h.book) > 1)
         elif kind == "graph":
@@ -386,15 +452,39 @@ class Navigator(QWidget):
             m.addAction("Duplicate", lambda: (h.open_figure(key), h.figure_page.duplicate_layout()))
             m.addSeparator()
             m.addAction("Delete…", lambda: (h.open_figure(key), h.figure_page.delete_layout()))
-        elif kind == "header" and key == "graphs":
-            m.addAction("Show all as a gallery", h.show_gallery)
-            m.addAction("New graph of the current sheet", lambda: h.new_graph())
-        elif kind == "header" and key == "sheets":
-            m.addAction("New sheet from clipboard", h.paste_sheet)
-            m.addAction("New empty sheet", lambda: h.new_sheet())
-        elif kind == "header" and key == "figures":
-            m.addAction("New figure", lambda: (h.figure_page.new_layout(), h.open_figure(
-                len(h.figure_page.layouts) - 1)))
+        elif kind == "header":
+            self._header_actions(m, key)
         else:
             return
         m.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _header_actions(self, m, key):
+        h = self.host
+        if key == "graphs":
+            m.addAction("New graph of the current sheet", lambda: h.new_graph())
+            m.addAction("Show all as a gallery", h.show_gallery)
+        elif key == "sheets":
+            m.addAction("Add data from file…", h.add_data_dialog)
+            m.addAction("New sheet from clipboard", h.paste_sheet)
+            m.addAction("New empty sheet", lambda: h.new_sheet())
+            if h.book:
+                m.addSeparator()
+                m.addAction("Replace data of the current sheet…", h.replace_data_dialog)
+        elif key == "figures":
+            m.addAction("New figure", lambda: (h.figure_page.new_layout(), h.open_figure(
+                len(h.figure_page.layouts) - 1)))
+
+    def plus_menu(self, key, global_pos):
+        """The + of a section header: a direct action where there is one, else its menu."""
+        h = self.host
+        if key == "graphs" and h.book:
+            h.new_graph()
+            return
+        if key == "figures" and h.book:
+            h.figure_page.new_layout()
+            h.open_figure(len(h.figure_page.layouts) - 1)
+            return
+        m = QMenu(self)
+        self._header_actions(m, key)
+        if not m.isEmpty():
+            m.exec(global_pos)

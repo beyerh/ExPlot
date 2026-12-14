@@ -6,6 +6,7 @@ Every change re-renders the graph through explot.plotting.
 """
 
 import copy
+import html
 import io
 import os
 import re
@@ -85,6 +86,8 @@ def _combo(items, current=None):
 
 
 class MainWindow(QMainWindow):
+    ask_questions = True        # pop up questions about the analysis (off in the self-test)
+
     def __init__(self):
         super().__init__()
         self.settings = app_settings()
@@ -93,7 +96,8 @@ class MainWindow(QMainWindow):
             self.appearance = "Dark" if self.settings.value("dark", False, type=bool) else "Light"
         self.models, self.builtin_models = model_lib.load_all()
         self.book = {}            # sheet name -> DataFrame
-        self.df = None
+        self.excluded = {}        # sheet name -> {(row, column name)}: values left out (shown grey in the table)
+        self.df = None            # the current sheet as graphs use it: excluded values empty
         self.file_path = None
         self.last_result = None
         self._loading = False
@@ -228,6 +232,12 @@ class MainWindow(QMainWindow):
         m = menu.addMenu("&File")
         m.addActions([self.act_open])
         self.recent_menu = m.addMenu("Open recent")
+        self.act_add_data = QAction("Add data from file…", self, triggered=self.add_data_dialog)
+        self.act_add_data.setToolTip("Add the sheets of another Excel or CSV file to this project")
+        m.addAction(self.act_add_data)
+        self.act_replace_data = QAction("Replace data of this sheet…", self, triggered=self.replace_data_dialog)
+        self.act_replace_data.setToolTip("Same experiment, new numbers: the sheet's graphs keep all their settings")
+        m.addAction(self.act_replace_data)
         m.addAction(self.act_example)
         m.addSeparator()
         m.addAction(QAction("New sheet from clipboard", self, shortcut=QKeySequence("Ctrl+Shift+V"),
@@ -250,6 +260,22 @@ class MainWindow(QMainWindow):
         pref = QAction("Preferences…", self, shortcut=QKeySequence.Preferences, triggered=self.preferences)
         pref.setMenuRole(QAction.PreferencesRole)
         e.addAction(pref)
+        an = menu.addMenu("&Analyze")
+        self.analyze_menu = an
+        an.addAction(QAction("Find outliers…", self, triggered=self.find_outliers,
+                             toolTip="ROUT or Grubbs' test on each set of replicates of the graph"))
+        an.addAction(QAction("Area under the curve…", self, triggered=self.area_under_curve,
+                             toolTip="AUC of each curve of an XY graph, and of each subject"))
+        an.addAction(QAction("Residuals of the curve fit to a new sheet", self, triggered=self.fit_residuals,
+                             toolTip="X, Y, curve and residual of every point: graph them to check the fit"))
+        an.addAction(QAction("qPCR relative expression (ΔΔCt)…", self, triggered=self.ddct,
+                             toolTip="Ct values to ΔCt, ΔΔCt and fold change, as a new sheet"))
+        an.addAction(QAction("Many t-tests and volcano plot…", self, triggered=self.many_t_tests,
+                             toolTip="One test per gene or protein, with FDR correction"))
+        an.addAction(QAction("t-test or ANOVA from mean, SD and n…", self, triggered=self.summary_tests,
+                             toolTip="Tests for groups you only have summary values of"))
+        an.addSeparator()
+        an.addAction(QAction("Include all excluded values of this sheet", self, triggered=self.include_all))
         v = menu.addMenu("&View")
         for text, idx, key in (("Graph", 0, "Ctrl+1"), ("Data table", 1, "Ctrl+2"), ("Gallery of all graphs", 3, "Ctrl+3")):
             v.addAction(QAction(text, self, shortcut=QKeySequence(key),
@@ -263,6 +289,67 @@ class MainWindow(QMainWindow):
         h.addSeparator()
         h.addAction(QAction("Check for updates…", self, triggered=lambda: self.check_for_updates(manual=True)))
         h.addAction(QAction("About ExPlot", self, triggered=self.about))
+
+    def find_outliers(self):
+        if self.df is None:
+            return
+        spec = self.spec()
+        from .outlier_dialog import OutlierDialog, replicate_sets
+        if spec.kind in plotting.OWN_DATA or spec.kind == "Heatmap" or not replicate_sets(self.df, spec):
+            QMessageBox.information(self, "Find outliers", "Outliers are found among replicate values: choose a "
+                                    "graph with value (Y) columns, e.g. Bar, Box, Scatter dot or XY.")
+            return
+        OutlierDialog(self).exec()
+
+    def area_under_curve(self):
+        if self.df is None:
+            return
+        spec = self.spec()
+        if spec.kind not in ("XY", "XY two Y axes"):
+            QMessageBox.information(self, "Area under the curve", "The area under the curve is measured on XY "
+                                    "graphs: choose XY as the graph type (numbers on the X axis).")
+            return
+        from .auc_dialog import AucDialog
+        try:
+            AucDialog(self).exec()
+        except ValueError as e:
+            QMessageBox.information(self, "Area under the curve", str(e))
+
+    def fit_residuals(self):
+        rep = self.last_result.fit_report if self.last_result else None
+        if rep is None or rep.error or not any(g.result is not None for g in rep.groups):
+            QMessageBox.information(self, "Residuals", "Fit a curve first (Format › Curve fit, on an XY graph).")
+            return
+        from .. import curvefit
+        df = curvefit.residuals_frame(rep)
+        name = self.new_sheet(df, name=f"Residuals of {self.current_sheet}")
+        if name:
+            self.statusBar().showMessage(f"New sheet '{name}': an XY graph of X against Residual shows whether the "
+                                         "curve misses a trend (the residuals should scatter around 0).", 10000)
+
+    def ddct(self):
+        if self.df is None or self.df.empty:
+            QMessageBox.information(self, "ΔΔCt", "Open or paste a sheet of Ct values first.")
+            return
+        from .ddct_dialog import DdctDialog
+        DdctDialog(self).exec()
+
+    def many_t_tests(self):
+        if self.df is None or self.df.empty:
+            QMessageBox.information(self, "Many t-tests", "Open or paste a data sheet first.")
+            return
+        from .multi_t_dialog import MultiTDialog
+        MultiTDialog(self).exec()
+
+    def summary_tests(self):
+        from .summary_dialog import SummaryDialog
+        SummaryDialog(self).exec()
+
+    def include_all(self):
+        m = self.table_model
+        cells = [(r, [str(c) for c in m.frame().columns].index(c)) for r, c in m.excluded]
+        if cells:
+            m.set_excluded(cells, False, "All excluded values included again")
 
     def preferences(self):
         from .preferences import PreferencesDialog
@@ -462,7 +549,8 @@ class MainWindow(QMainWindow):
         form.addRow("Group by", self.group_col)
         form.addRow("Replicate", self.rep_col)
         self.err_col = _combo([])
-        self.err_col.setToolTip("XY graphs: a column with the SD or SEM of each point, e.g. from another program.")
+        self.err_col.setToolTip("A column with the SD or SEM of each point (XY) or bar, e.g. means from a paper or "
+                                "another program. Bars: one row per bar, its mean as the value.")
         self.err_each = QToolButton(text="Per Y column…")
         self.err_each.setToolTip("Several value columns: give each its own error column.")
         self.err_each.clicked.connect(self._assign_error_columns)
@@ -496,6 +584,9 @@ class MainWindow(QMainWindow):
         # shortcuts used elsewhere in the window
         self.kind, self.log_x, self.log_y, self.xy_display = gp.kind, gp.log_x, gp.log_y, gp.xy_display
         inner = gp
+        # which categories and groups are shown (and tested), their order and names: on the Data tab, under
+        # the columns they come from.  The graph panel keeps them (state, visibility), only the place moves.
+        self.data_page.layout().insertWidget(1, gp.cat_box)
 
         self.stats_panel = StatsPanel()
         self.stats_panel.changed.connect(self.schedule)
@@ -555,9 +646,44 @@ class MainWindow(QMainWindow):
         start = os.path.dirname(self.file_path) if self.file_path else str(Path.home())
         path, _ = QFileDialog.getOpenFileName(self, "Open data file", start, DATA_FILTER)
         if path:
-            self.load_file(path)
+            self.load_file(path, ask=True)
 
-    def load_file(self, path):
+    def _read_data(self, path, ask, action="Open", csv_name="Data"):
+        """(sheets, detail) of an Excel or text file; ``ask``: let the user choose the sheets of an Excel
+        file with several.  None if the user cancelled.  Raises on unreadable files."""
+        if path.lower().endswith((".csv", ".tsv", ".txt")):
+            df, info = read_delimited(path)
+            detail = f"{info['separator']}-separated, {info['encoding']}"
+            if info["decimal_comma_columns"]:
+                detail += ", decimal commas converted"
+            if info["missing_marker_columns"]:
+                detail += ", 'n.d.' / 'NA' cells read as empty"
+            if info.get("notes"):
+                detail += "; " + "; ".join(info["notes"])
+            return {csv_name: df}, detail
+        from ..core.dataio import read_excel_sheet
+        xls = pd.ExcelFile(path)
+        book, notes = {}, []
+        for s in xls.sheet_names:            # the table on each sheet, below titles; 'n.d.' cells empty
+            if str(s).startswith("_"):
+                continue
+            book[s], n = read_excel_sheet(xls, s)
+            notes += [f"{s}: {x}" for x in n]
+        if not book:
+            raise ValueError("The file has no data sheets.")
+        if ask and len(book) > 1:
+            from .sheet_picker import choose_sheets
+            chosen = choose_sheets(self, os.path.basename(path), list(book),
+                                   {k: v.shape for k, v in book.items()}, action)
+            if chosen is None:
+                return None
+            book = {k: book[k] for k in chosen}
+        notes = [n for n in notes if n.split(":", 1)[0] in book]
+        return book, f"{len(book)} sheet{'s' if len(book) != 1 else ''}" + ("; " + "; ".join(notes) if notes else "")
+
+    def load_file(self, path, ask=False):
+        """Open a project or a data file (replacing the open project).  ``ask``: for an Excel file with
+        several sheets, let the user choose them (opened from the window; not from scripts and tests)."""
         self.leave_draft()
         if not self.maybe_save():
             return False
@@ -570,20 +696,21 @@ class MainWindow(QMainWindow):
                 book, state, source = project.load(path)
                 detail = f"project, {len(book)} sheet{'s' if len(book) != 1 else ''}" + (
                     f" (from {source})" if source else "")
-            elif path.lower().endswith((".csv", ".tsv", ".txt")):
-                df, info = read_delimited(path)
-                book = {"Data": df}
-                detail = f"{info['separator']}-separated, {info['encoding']}"
-                if info["decimal_comma_columns"]:
-                    detail += ", decimal commas converted"
             else:
-                xls = pd.ExcelFile(path)
-                book = {s: xls.parse(s) for s in xls.sheet_names if not str(s).startswith("_")}
-                detail = f"{len(book)} sheets"
+                read = self._read_data(path, ask)
+                if read is None:
+                    return False
+                book, detail = read
         except Exception as e:
             QMessageBox.critical(self, "Could not open file", f"{os.path.basename(path)}\n\n{e}")
             return False
         self._open_book(book, path, detail, state)
+        if path.lower().endswith(project.SUFFIX):
+            changes = project.software_changes(project.software(path))
+            if changes:
+                self.statusBar().showMessage(
+                    "Saved with other package versions (" + "; ".join(changes) + "): the statistics were "
+                    "recomputed with the installed ones. Statistical Details lists them.", 20000)
         if legacy_notes:
             box = QMessageBox(QMessageBox.Information, "ExPlot project opened",
                               "Opened with the settings ExPlot knows. Save it as a project of this version (.explot) "
@@ -593,12 +720,113 @@ class MainWindow(QMainWindow):
             self._legacy_box = box
         return True
 
+    def add_data_dialog(self):
+        """File › Add data from file…: sheets of another Excel or text file join the open project."""
+        start = os.path.dirname(self.file_path) if self.file_path else str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(self, "Add data from file", start,
+                                              "Data files (*.xlsx *.xls *.csv *.tsv *.txt)")
+        if path:
+            self.add_data_file(path, ask=True)
+
+    def add_data_file(self, path, ask=False):
+        """Add the sheets of ``path`` (Excel or text) to the project; a name already used gets a number.
+        Returns the new sheet names (None: nothing added).  With no project open, the file is opened."""
+        if not self.book:
+            return list(self.book) if self.load_file(path, ask=ask) else None
+        try:
+            read = self._read_data(path, ask, action="Add", csv_name=Path(path).stem or "Data")
+        except Exception as e:
+            QMessageBox.critical(self, "Could not add data", f"{os.path.basename(path)}\n\n{e}")
+            return None
+        if read is None:
+            return None
+        self.leave_draft()
+        added = []
+        self._loading = True
+        for base, df in read[0].items():
+            name, n = str(base), 1
+            while name in self.book:
+                n += 1
+                name = f"{base} {n}"
+            self.book[name] = df
+            self.sheet.addItem(name)
+            added.append(name)
+        self._loading = False
+        self.mark_dirty()
+        self.navigator.refresh()
+        self.open_sheet(added[0])
+        renamed = [a for a, b in zip(added, read[0]) if a != str(b)]
+        self.statusBar().showMessage(
+            f"Added {len(added)} sheet{'s' if len(added) != 1 else ''} from {os.path.basename(path)}"
+            + (f" (renamed, the name was taken: {', '.join(renamed)})" if renamed else "") + ".", 10000)
+        return added
+
+    def replace_data_dialog(self):
+        if not self.book or self.current_sheet not in self.book:
+            QMessageBox.information(self, "Replace data", "Open a project or data sheet first.")
+            return
+        start = os.path.dirname(self.file_path) if self.file_path else str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(self, f"Replace the data of '{self.current_sheet}'", start,
+                                              "Data files (*.xlsx *.xls *.csv *.tsv *.txt)")
+        if path:
+            self.replace_sheet_data(path, ask=True)
+
+    def replace_sheet_data(self, path, ask=False, sheet_name=None):
+        """Put the data of ``path`` (one sheet) into the current sheet, as one undoable step: graphs,
+        figures and analyses stay and show the new numbers.  Returns True if replaced."""
+        sheet = self.current_sheet
+        if sheet not in self.book:
+            return False
+        try:
+            read = self._read_data(path, False, csv_name=sheet)
+        except Exception as e:
+            QMessageBox.critical(self, "Could not read the file", f"{os.path.basename(path)}\n\n{e}")
+            return False
+        book = read[0]
+        if sheet_name is None and len(book) > 1:
+            if sheet in book:                   # the sheet with the same name, as in Prism's templates
+                sheet_name = sheet
+            elif ask:
+                from PySide6.QtWidgets import QInputDialog
+                sheet_name, ok = QInputDialog.getItem(self, "Replace data", "Take the data of sheet",
+                                                      [str(k) for k in book], 0, False)
+                if not ok:
+                    return False
+            else:
+                sheet_name = next(iter(book))
+        new = book[sheet_name] if sheet_name is not None else next(iter(book.values()))
+        old = self.book[sheet]
+        missing = [str(c) for c in old.columns if str(c) not in {str(c2) for c2 in new.columns}]
+        if ask:
+            n_graphs = len((self.graphs.get(sheet) or {"graphs": []})["graphs"])
+            text = (f"Replace the data of '{sheet}' ({len(old)} rows) with {os.path.basename(path)} "
+                    f"({len(new)} rows × {len(new.columns)} columns)?\n\n"
+                    f"Its {n_graphs} graph{'s' if n_graphs != 1 else ''} keep{'s' if n_graphs == 1 else ''} their "
+                    "settings and show the new numbers. Excluded values of this sheet are included again. "
+                    "Edit › Undo brings the old data back.")
+            if missing:
+                text += ("\n\nNot in the new data (graphs using them need other columns): " + ", ".join(missing[:8])
+                         + (" …" if len(missing) > 8 else ""))
+            box = QMessageBox(QMessageBox.Warning if missing else QMessageBox.Question, "Replace data", text,
+                              parent=self)
+            ok = box.addButton("Replace", QMessageBox.AcceptRole)
+            box.addButton(QMessageBox.Cancel)
+            box.exec()
+            if box.clickedButton() is not ok:
+                return False
+        self.table_model.change(lambda _df: new.copy(), f"Data replaced from {os.path.basename(path)}",
+                                moved=lambda _ex: set())
+        self.table.resizeColumnsToContents()
+        return True
+
     def _open_book(self, book, path, detail, state):
         """Show ``book`` (sheet -> DataFrame) with the project ``state``; ``path`` None: a new project."""
         self.book, self.file_path = book, path
         self.project_path = path if path and path.lower().endswith(project.SUFFIX) else None
         state = project.upgrade_state(state)
+        self._adopt_library(state.get("library"))
         self.graphs = state["sheets"]
+        self.excluded = {k: frozenset((r, c) for r, c in v) for k, v in state["excluded"].items() if k in book and v}
         self.graph_order = list(state["order"])
         self.previews = {k: v for k, v in state["previews"].items() if k in book and isinstance(v, dict)}
         self.draft, self._draft_base = False, None
@@ -625,6 +853,27 @@ class MainWindow(QMainWindow):
         self._update_title()
 
     # ------------------------------------------------------ graphs of the project
+    def _excluded_note(self, spec):
+        """For the report: how many values of the graph's columns are excluded, and which."""
+        ex = self.excluded.get(self.current_sheet)
+        if not ex:
+            return ""
+        used = {str(c) for c in [spec.x, spec.group, spec.replicate, *(spec.y or [])] if c}
+        cells = sorted((r, c) for r, c in ex if c in used)
+        if not cells:
+            return ""
+        where = ", ".join(f"{c} row {r + 1}" for r, c in cells[:8]) + (" …" if len(cells) > 8 else "")
+        return (f"{len(cells)} excluded value{'s' if len(cells) != 1 else ''} left out of the graph, statistics "
+                f"and fits ({where}); they are kept in the data table, grey.")
+
+    def data(self, sheet):
+        """A sheet as graphs, statistics and fits see it: its excluded values left out."""
+        return project.masked(self.book.get(sheet), self.excluded.get(sheet))
+
+    def plot_book(self):
+        """Every sheet as graphs use it (excluded values left out)."""
+        return {k: self.data(k) for k in self.book}
+
     def _entry(self, sheet=None):
         return self.graphs.get(sheet or self.current_sheet)
 
@@ -703,7 +952,48 @@ class MainWindow(QMainWindow):
         self.graph_panel.group_order.set_state(None)
         self.graph_panel.legend_pos = []
         self._guess_columns()
+        self._guess_tests()
         return self.full_state()
+
+    def _guess_tests(self):
+        """Paired or independent tests from what the data show: when every subject of a column has one value
+        in each group, the groups are the same subjects measured repeatedly (paired); otherwise the tests
+        are for independent groups (never carried over from another sheet)."""
+        if self.kind.currentText() not in plotting.CATEGORICAL:
+            self.tests_guess = getattr(self, "guess_tip", "")
+            return
+        try:
+            spec = self.spec()
+            dz = self._design(spec)
+        except Exception:
+            return
+        s = self.stats_panel.settings()
+        paired_now = s["test_type"] in st.PAIRED_TWO_SAMPLE or s["anova_type"] in st.REPEATED_OMNIBUS
+        if getattr(self, "guess_design", "") == "two-way repeated measures" and self.group_col.currentText() != "(none)":
+            self.stats_panel.apply({"grouped_analysis": st.GROUPED_TWO_WAY_RM})
+            self.tests_guess = (f"two-way repeated measures: the same {self.rep_col.currentText()} at every "
+                                f"{self.x_col.currentText()}")
+        elif dz is not None and dz.kind == "subject":
+            self._loading = True
+            if self.rep_col.findText(dz.column) >= 0:
+                self.rep_col.setCurrentText(dz.column)
+            self._loading = False
+            if not paired_now:
+                self.stats_panel.apply({"test_type": advice.PAIRED_T, "anova_type": advice.RM_ANOVA,
+                                        "posthoc_type": st.PAIRED_POSTHOC})
+            self.tests_guess = (f"paired tests: every {dz.column} has one value in each group "
+                                f"({dz.units} subjects)")
+        elif paired_now:
+            self.stats_panel.apply({"test_type": advice.WELCH_T, "anova_type": advice.WELCH_ANOVA,
+                                    "posthoc_type": "Dunnett's T3"})
+            self.tests_guess = "tests for independent groups"
+        else:
+            self.tests_guess = ""
+        if (self.stats_panel.settings()["grouped_analysis"] == st.GROUPED_TWO_WAY_RM
+                and getattr(self, "guess_design", "") != "two-way repeated measures"):
+            self.stats_panel.apply({"grouped_analysis": st.GROUPED_SEPARATE_RAW})    # not carried over
+        if getattr(self, "guess_tip", ""):
+            self.tests_guess = "; ".join(t for t in (self.tests_guess, self.guess_tip) if t)
 
     def _add_graph(self, sheet, state, name=None, after=None):
         """A new graph record of ``sheet`` (listed after graph ``after``, else at the end); returns it."""
@@ -803,7 +1093,11 @@ class MainWindow(QMainWindow):
             return
         df = self.table_model.frame()
         self.book[sheet] = df
-        self.df = df
+        if self.table_model.excluded:
+            self.excluded[sheet] = self.table_model.excluded
+        else:
+            self.excluded.pop(sheet, None)
+        self.df = self.data(sheet)
         self.data_revs[sheet] = self.data_revs.get(sheet, 0) + 1
         ren = self.table_model.pending_rename
         state = self.full_state()
@@ -907,7 +1201,7 @@ class MainWindow(QMainWindow):
             return
         self.leave_draft()
         self.book = {(new if k == old else k): v for k, v in self.book.items()}
-        for d in (self.graphs, self.previews, self.data_revs):
+        for d in (self.graphs, self.previews, self.data_revs, self.excluded):
             if old in d:
                 d[new] = d.pop(old)
         for lay in self.figure_page.layouts:
@@ -927,28 +1221,40 @@ class MainWindow(QMainWindow):
     def delete_sheet(self, name):
         if name not in self.book or len(self.book) < 2:
             return
-        n = len((self.graphs.get(name) or {"graphs": []})["graphs"])
+        graphs = (self.graphs.get(name) or {"graphs": []})["graphs"]
+        n = len(graphs)
         used = sum(p.get("sheet") == name for lay in self.figure_page.layouts for p in lay["panels"])
+        box = QMessageBox(QMessageBox.Question, "Delete sheet", f"Delete the sheet '{name}' and its data?",
+                          parent=self)
         if n or used:
-            QMessageBox.information(self, "Delete sheet", f"'{name}' has {n} graph{'s' if n != 1 else ''}"
-                                    + (f" and {used} figure panel{'s' if used != 1 else ''}" if used else "")
-                                    + ". Delete them first.")
-            return
-        if QMessageBox.question(self, "Delete sheet", f"Delete the sheet '{name}' and its data?") \
-                != QMessageBox.Yes:
+            parts = [f"its {n} graph{'s' if n != 1 else ''}"] if n else []
+            if used:
+                parts.append(f"{used} figure panel{'s' if used != 1 else ''} made from it")
+            box.setInformativeText("This also deletes " + " and ".join(parts) + ". "
+                                   "Until you save, you can get them back by closing the project without saving.")
+        delete = box.addButton("Delete", QMessageBox.DestructiveRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(QMessageBox.Cancel)
+        box.exec()
+        if box.clickedButton() is not delete:
             return
         self.leave_draft()
         if self.current_sheet == name:
             other = next(s for s in self.book if s != name)
             self.open_sheet(other)
+        ids = {g["id"] for g in graphs}
+        self.graph_order = [x for x in self.graph_order if x not in ids]
+        if used:
+            self.figure_page.remove_sheet(name)
         del self.book[name]
-        for d in (self.graphs, self.previews, self.data_revs):
+        for d in (self.graphs, self.previews, self.data_revs, self.excluded):
             d.pop(name, None)
         self._loading = True
         self.sheet.removeItem(self.sheet.findText(name))
         self._loading = False
         self.mark_dirty()
         self.navigator.refresh()
+        self._changed_graphs()
 
     def show_gallery(self):
         if self.book:
@@ -1188,7 +1494,8 @@ class MainWindow(QMainWindow):
         import html
         e = self._entry()
         src = e["graphs"][e["current"]]["name"] if e and e["graphs"] else None
-        start = (f"a copy of <b>{html.escape(src)}</b>" if src else "a first guess from the data")
+        start = (f"a copy of <b>{html.escape(src)}</b>" if src else "a first guess from the data"
+                 + (f" ({html.escape(self.tests_guess)})" if getattr(self, "tests_guess", "") else ""))
         if self._preview_restored:
             start = "your changes from before"
         self.draft_label.setText(f"<b>Preview of this sheet</b>, with {start}. It never changes your graphs; "
@@ -1200,8 +1507,8 @@ class MainWindow(QMainWindow):
             return
         self._store_current()
         self.current_sheet = name
-        self.df = self.book[name]
-        self.table_model.set_frame(self.df)
+        self.df = self.data(name)
+        self.table_model.set_frame(self.book[name], self.excluded.get(name, ()))
         self.table.resizeColumnsToContents()
         e = self.graphs.get(name)
         show_graph, self._show_graph = self._show_graph, False
@@ -1243,6 +1550,7 @@ class MainWindow(QMainWindow):
         self.rep_col.setCurrentText(name(g["replicate"]))
         self.err_col.clear()
         self.err_col.addItems(["(none)"] + [str(c) for c in numeric])
+        self.err_col.setCurrentText(name(g.get("error")))
         self.y_cols.clear()
         for c in numeric:   # only numeric columns can be plotted as values
             item = QListWidgetItem(str(c))
@@ -1250,7 +1558,7 @@ class MainWindow(QMainWindow):
             item.setCheckState(Qt.Checked if c in g["y"] else Qt.Unchecked)
             self.y_cols.addItem(item)
         kind, current = g["kind"], self.kind.currentText()
-        if kind == "Bar" and current in plotting.CATEGORICAL:
+        if kind == "Bar" and current in plotting.CATEGORICAL and not g.get("error"):
             kind = current                  # bar, box, violin or scatter dot: the user's own choice stays
         self.kind.setCurrentText(kind)
         if g["heat_mode"]:
@@ -1259,7 +1567,11 @@ class MainWindow(QMainWindow):
         self._loading = False
         self._update_visibility()
         self.statusBar().showMessage(f"{self.current_sheet}: drawn as {kind.lower()} ({g['why']}). "
-                                     "Change the type in Format › Graph if it is not right.", 8000)
+                                     + (g.get("tip") or "Change the type in Format › Graph if it is not right."),
+                                     12000)
+        self.tests_guess = ""
+        self.guess_tip = g.get("tip", "")
+        self.guess_design = g.get("design", "")
 
     # --------------------------------------------------------------- render
     def schedule(self, *_):
@@ -1277,6 +1589,9 @@ class MainWindow(QMainWindow):
         spec = self.spec()
         try:
             self.last_result = plotting.render(self.df, spec, self.fig, self.models)
+            note = self._excluded_note(spec)
+            if note:
+                self.last_result.notes.insert(0, note)
             self.error_box.hide()
         except Exception as e:
             self.last_result = None
@@ -1286,11 +1601,49 @@ class MainWindow(QMainWindow):
         self._apply_zoom()
         self._show_results(spec)
         self._push_history()
+        res = self.last_result.stats if self.last_result is not None else None
+        self.stats_panel.set_situation(self._stats_situation(spec, res))
+        if (res is not None and res.family_question and not self.stats_panel.family_asked and not self.draft
+                and self.ask_questions and self.isVisible() and not getattr(self, "_asking_family", False)):
+            self._asking_family = True
+            QTimer.singleShot(0, self._ask_family)
         if self.last_result is not None:
             names = self.last_result.groups
             self.graph_panel.swatches.grouped = self.last_result.grouped
             self.graph_panel.swatches.set_groups(names, plotting.group_colors(spec, names,
                                                                                self.last_result.grouped))
+
+    def _ask_family(self):
+        """Grouped data with 3+ groups per category: which comparisons form one family?"""
+        try:
+            sp = self.stats_panel
+            if sp.family_asked:
+                return
+            sp.family_asked = True
+            box = QMessageBox(QMessageBox.Question, "Multiple comparisons", "How should the comparisons be "
+                              "corrected for testing many at once?", parent=self)
+            box.setInformativeText(
+                "Each category has three or more groups, so a separate ANOVA with post-hoc tests runs in each "
+                "category.\n\n"
+                "• Each category on its own (current): corrected within each category only. Fits when every "
+                "category answers its own question (e.g. gene A and gene B, day 3 and day 7), as Prism "
+                "recommends.\n"
+                "• One family for the graph: corrected within each category and then across the categories. "
+                "Strictest; fits a screen of many categories where any hit counts as a finding.\n"
+                "• Two-way ANOVA: one model for all categories and groups, with the interaction, as GraphPad "
+                "Prism does for grouped data. Assumes equal variances.\n\n"
+                "You can change this later under Format › Statistics › Grouped data.")
+            keep = box.addButton("Each category on its own", QMessageBox.AcceptRole)
+            one = box.addButton("One family for the graph", QMessageBox.ActionRole)
+            two = box.addButton("Two-way ANOVA", QMessageBox.ActionRole)
+            box.setDefaultButton(keep)
+            box.exec()
+            choice = {one: st.GROUPED_SEPARATE_HOLM, two: st.GROUPED_TWO_WAY}.get(box.clickedButton())
+            self.mark_dirty()
+            if choice:
+                sp.apply({"grouped_analysis": choice})
+        finally:
+            self._asking_family = False
 
     def _apply_zoom(self, *_):
         if self.df is None or not self.fig.axes:
@@ -1433,7 +1786,7 @@ class MainWindow(QMainWindow):
                 lab.setText(text)
         self.columns_form.setRowVisible(self.group_col, kind != "Estimation")
         self.columns_form.setRowVisible(self.rep_col, kind not in ("Contingency", "Survival"))
-        self.columns_form.setRowVisible(self.err_row, kind == "XY")
+        self.columns_form.setRowVisible(self.err_row, kind in ("XY", "Bar"))
         ys = sum(self.y_cols.item(i).checkState() == Qt.Checked for i in range(self.y_cols.count()))
         self.err_each.setVisible(kind == "XY" and ys > 1)   # its row is hidden for other graph types
         self.err_col.setEnabled(ys <= 1)
@@ -1495,6 +1848,12 @@ class MainWindow(QMainWindow):
             data, x, value, hue = plotting.long_data(self.df, spec)
             if spec.kind == "XY two Y axes":
                 self.graph_panel.set_y2_series(plotting.dual_series(data, hue))
+            if spec.kind not in plotting.CATEGORICAL:
+                # no category axis; the groups (series) can be hidden, renamed and ordered.  This also
+                # replaces the lists of the sheet shown before, so they are not saved with this graph.
+                from ..core import stats as st
+                groups = st._level_order(data[hue]) if hue and spec.kind != "Heatmap" else []
+                self.graph_panel.set_categories([], groups)
             if spec.kind in plotting.CATEGORICAL:
                 from ..core import stats as st
                 self.graph_panel.set_categories(st._level_order(data[x]),
@@ -1514,6 +1873,36 @@ class MainWindow(QMainWindow):
             self.stats_panel.set_groups(st._level_order(data[hue]) if hue else st._level_order(data[x]))
         except Exception:
             pass
+
+    def _stats_situation(self, spec, res):
+        """What the statistics panel should offer for the groups shown (see StatsPanel.set_situation)."""
+        if res is None or spec.kind not in plotting.CATEGORICAL or not spec.stats:
+            return None
+        grouped = res.structure == "grouped"
+        per_cat = {}
+        for d in res.descriptives:
+            if getattr(d, "n", 0):
+                per_cat.setdefault(d.category if grouped else None, set()).add(str(d.group))
+        sizes = {len(g) for g in per_cat.values()}
+        n_cat = len(per_cat)
+        if not sizes:
+            why = f"<b>No test:</b> {html.escape(res.error)}" if res.error else ""
+            return {"grouped": grouped, "sizes": set(), "n_cat": 0, "runs": why}
+        lo, hi = min(sizes), max(sizes)
+        what = f"{lo} groups" if lo == hi else f"{lo}–{hi} groups"
+        if grouped:
+            what += f" in each of {n_cat} categories" if n_cat > 1 else " in 1 category"
+        if res.error or not res.has_results:
+            runs = f"<b>This data:</b> {html.escape(what)}: no test ({html.escape(res.error or 'nothing to compare')})"
+        else:
+            adj = [a for a in dict.fromkeys(c.adjustment for c in res.comparisons)
+                   if a and a != "none" and not any(str(a).split()[0] in t for t in res.tests_run)]
+            if grouped and n_cat > 1:
+                adj = [re.sub(rf"\s*\(m={n_cat}\)$", f" across the {n_cat} categories", a) for a in adj]
+            tests = list(dict.fromkeys(t.split(" – ")[0] for t in res.tests_run))   # two-way: one entry
+            chain = " → ".join(tests) + (f"; adjusted: {', '.join(adj)}" if adj else "")
+            runs = f"<b>This data:</b> {html.escape(what)} → {html.escape(chain)}"
+        return {"grouped": grouped, "sizes": sizes, "n_cat": n_cat, "runs": runs}
 
     def estimate_starts(self):
         """Fill the start values from the data (first group, or all data)."""
@@ -1634,8 +2023,63 @@ class MainWindow(QMainWindow):
         """Everything of the project except the data, as saved in the project file."""
         self._store_current()
         self.all_graphs()
-        return {"current": self.current_sheet, "sheets": self.graphs, "order": self.graph_order,
-                "layouts": self.figure_page.state(), "previews": self.previews}
+        state = {"current": self.current_sheet, "sheets": self.graphs, "order": self.graph_order,
+                 "layouts": self.figure_page.state(), "previews": self.previews,
+                 "excluded": {k: sorted([r, c] for r, c in v) for k, v in self.excluded.items()
+                              if v and k in self.book}}
+        state["library"] = self._used_library(state)
+        return state
+
+    def _used_library(self, state):
+        """Your own fit models, palettes and colours that this project uses, saved with it so it opens the
+        same on another computer (they live in ExPlot's settings folder, not in the project otherwise)."""
+        from .. import palettes as pal_lib
+        names = set()
+
+        def walk(v):
+            if isinstance(v, dict):
+                for k, x in v.items():
+                    walk(x)
+            elif isinstance(v, list):
+                for x in v:
+                    walk(x)
+            elif isinstance(v, str):
+                names.add(v)
+
+        walk(state)
+        user = pal_lib.load_user()
+        return {"models": {k: m for k, m in self.models.items() if k in names and k not in self.builtin_models},
+                "palettes": {k: p for k, p in user["palettes"].items() if k in names},
+                "colors": {k: c for k, c in user["colors"].items() if k in names}}
+
+    def _adopt_library(self, lib):
+        """Add the project's own models, palettes and colours that this computer does not have yet."""
+        if not isinstance(lib, dict):
+            return
+        from .. import palettes as pal_lib
+        added = []
+        models = {k: m for k, m in (lib.get("models") or {}).items()
+                  if k not in self.models and isinstance(m, dict) and model_lib.validate(m) == ""}
+        if models:
+            mine = model_lib.load_user_models()
+            mine.update(models)
+            model_lib.save_user_models(mine)
+            self.models, self.builtin_models = model_lib.load_all()
+            self.fit_panel.set_models(self.models)
+            added += [f"model '{k}'" for k in models]
+        user = pal_lib.load_user()
+        changed = False
+        for key, have in (("palettes", pal_lib.palettes()), ("colors", pal_lib.colors())):
+            for k, v in (lib.get(key) or {}).items():
+                if k not in have:
+                    user[key][k] = v
+                    changed = True
+                    added.append(f"{key[:-1]} '{k}'")
+        if changed:
+            pal_lib.save_user(user)
+            self.graph_panel.reload_colours()
+        if added:
+            self.statusBar().showMessage("Added from the project to your library: " + ", ".join(added), 10000)
 
     # ------------------------------------------------- unsaved changes, autosave
     def mark_dirty(self, *_):
@@ -1771,7 +2215,7 @@ class MainWindow(QMainWindow):
         self.recent_menu.clear()
         paths = self._recent()
         for p in paths:
-            self.recent_menu.addAction(os.path.basename(p), lambda p=p: self.load_file(p)).setToolTip(p)
+            self.recent_menu.addAction(os.path.basename(p), lambda p=p: self.load_file(p, ask=True)).setToolTip(p)
         self.recent_menu.setEnabled(bool(paths))
 
     def _push_history(self):
@@ -2181,7 +2625,7 @@ class MainWindow(QMainWindow):
         for url in event.mimeData().urls():
             path = url.toLocalFile()
             if path.lower().endswith(DATA_SUFFIXES):
-                self.load_file(path)
+                self.load_file(path, ask=True)
                 break
 
     def closeEvent(self, event):
@@ -2201,7 +2645,7 @@ class _FileOpen(QObject):
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.FileOpen and event.file():
-            QTimer.singleShot(0, lambda f=event.file(): self.window.load_file(f))
+            QTimer.singleShot(0, lambda f=event.file(): self.window.load_file(f, ask=True))
             return True
         return False
 
@@ -2223,6 +2667,7 @@ def self_test(app):
         tmp = Path(tempfile.mkdtemp())
         MainWindow.recovery_dir = staticmethod(lambda: tmp / "recovery")
         w = MainWindow()
+        w.ask_questions = False                       # nothing may wait for a click
         w.check_for_updates = lambda *a, **k: None
         w.resize(1280, 800)
         w.show()
@@ -2335,7 +2780,7 @@ def main(argv=None):
         w.show()
     for arg in app.arguments()[1:]:
         if os.path.isfile(arg):
-            w.load_file(arg)
+            w.load_file(arg, ask=True)
             break
     QTimer.singleShot(300, w.offer_recovery)
     QTimer.singleShot(2000, w.check_for_updates)

@@ -9,6 +9,7 @@ the graph and the numbers in the details window can never disagree.
 No GUI code lives here.
 """
 
+import functools
 import itertools
 import math
 from dataclasses import dataclass, field
@@ -23,10 +24,12 @@ import scikit_posthocs as sp
 # Test options (the strings are stored in preferences / project files)
 # ----------------------------------------------------------------------------
 
+RATIO_PAIRED = "Ratio paired t-test (log scale)"
 TTEST_OPTIONS = [
     "Student's t-test (unpaired, equal variances)",
     "Welch's t-test (unpaired, unequal variances)",
     "Paired t-test",
+    RATIO_PAIRED,
     "Mann-Whitney U test (non-parametric)",
     "Wilcoxon signed-rank test (non-parametric)",
 ]
@@ -40,6 +43,7 @@ ANOVA_OPTIONS = [
 ]
 POSTHOC_OPTIONS = [
     "Tukey's HSD",
+    "Dunnett's T3",
     "Games-Howell",
     "Tamhane's T2",
     "Scheffe's test",
@@ -50,28 +54,54 @@ POSTHOC_OPTIONS = [
 ]
 PAIRED_POSTHOC = "Paired tests, Šídák (repeated measures)"
 
-GROUPED_TWO_WAY = "Two-way ANOVA + Šídák multiple comparisons"
-GROUPED_SEPARATE_HOLM = "Separate tests per category (Holm-Šídák across categories)"
-GROUPED_SEPARATE_RAW = "Separate tests per category (uncorrected)"
-GROUPED_OPTIONS = [GROUPED_SEPARATE_HOLM, GROUPED_SEPARATE_RAW, GROUPED_TWO_WAY]
+GROUPED_TWO_WAY = "Two-way ANOVA + multiple comparisons (chosen by Compare)"
+LEGACY_OPTIONS = {"Two-way ANOVA + Šídák multiple comparisons": GROUPED_TWO_WAY,      # names in older projects
+                  "Two-way ANOVA + multiple comparisons (Tukey, Dunnett or Šídák)": GROUPED_TWO_WAY}
+
+
+def two_way_method(grouped_analysis, compare, n_groups):
+    """The multiple-comparison method that follows a two-way ANOVA, as calculate_statistics picks it."""
+    if grouped_analysis == GROUPED_TWO_WAY_RM:
+        return "Šídák"
+    if n_groups >= 3 and compare == COMPARE_ALL:
+        return "Tukey"
+    if n_groups >= 3 and compare == COMPARE_CONTROL:
+        return "Dunnett"
+    return "Šídák"
+GROUPED_TWO_WAY_RM = "Two-way repeated measures ANOVA (subjects = Replicate) + Šídák"
+# two groups: Holm-Šídák over the categories; 3+ groups: post-hoc within, then Šídák over the categories
+GROUPED_SEPARATE_HOLM = "Separate tests per category, corrected across categories"
+LEGACY_OPTIONS["Separate tests per category (Holm-Šídák across categories)"] = GROUPED_SEPARATE_HOLM   # until 1.0b3
+# the default: each category is its own family (post-hoc tests still correct within it), as Prism's
+# recommended "one family per row"; correcting across categories suits screens of many categories
+GROUPED_SEPARATE_RAW = "Separate tests per category, each category on its own"
+LEGACY_OPTIONS["Separate tests per category (uncorrected)"] = GROUPED_SEPARATE_RAW   # until 1.0b3
+GROUPED_OPTIONS = [GROUPED_SEPARATE_RAW, GROUPED_SEPARATE_HOLM, GROUPED_TWO_WAY, GROUPED_TWO_WAY_RM]
 NO_SUBJECT = "None (match by row order)"
 
 # Which comparisons follow an ANOVA (as in GraphPad Prism's "Multiple comparisons" tab)
 COMPARE_ALL = "All pairs"
 COMPARE_CONTROL = "Each vs control"
 COMPARE_SELECTED = "Selected pairs"
-COMPARE_OPTIONS = [COMPARE_ALL, COMPARE_CONTROL, COMPARE_SELECTED]
+COMPARE_VALUE = "Each vs a fixed value"          # one-sample tests, e.g. against 100 % after "% of control"
+COMPARE_OPTIONS = [COMPARE_ALL, COMPARE_CONTROL, COMPARE_SELECTED, COMPARE_VALUE]
+ONE_SAMPLE_AUTO = "Automatic: ratio t-test for % of control and fold change, else one-sample t-test"
+RATIO_ONE_SAMPLE = "Ratio t-test (log scale, for fold changes)"
+ONE_SAMPLE_TESTS = [ONE_SAMPLE_AUTO, "One-sample t-test", RATIO_ONE_SAMPLE,
+                    "Wilcoxon signed-rank test (non-parametric)"]
 
-PAIRED_TWO_SAMPLE = {"Paired t-test", "Wilcoxon signed-rank test (non-parametric)"}
+PAIRED_TWO_SAMPLE = {"Paired t-test", RATIO_PAIRED, "Wilcoxon signed-rank test (non-parametric)"}
 REPEATED_OMNIBUS = {"Repeated measures ANOVA", "Friedman test (non-parametric)"}
 NONPARAMETRIC_OMNIBUS = {"Kruskal-Wallis H test (non-parametric)", "Friedman test (non-parametric)"}
 NONPARAMETRIC_POSTHOC = {"Dunn's test", "Conover's test (non-parametric)", "Nemenyi test (non-parametric)"}
-BLOCKED_POSTHOC = {"Conover's test (non-parametric)", "Nemenyi test (non-parametric)"}
+# after a Friedman test these use the ranks within each subject (Dunn: the Friedman rank sums, as Prism)
+BLOCKED_POSTHOC = {"Conover's test (non-parametric)", "Nemenyi test (non-parametric)", "Dunn's test"}
 
 TTEST_LABELS = {
     "Student's t-test (unpaired, equal variances)": "Student's t-test (unpaired, equal variances)",
     "Welch's t-test (unpaired, unequal variances)": "Welch's t-test (unpaired, unequal variances)",
     "Paired t-test": "Paired t-test",
+    RATIO_PAIRED: "Ratio paired t-test",
     "Mann-Whitney U test (non-parametric)": "Mann-Whitney U test",
     "Wilcoxon signed-rank test (non-parametric)": "Wilcoxon signed-rank test",
 }
@@ -83,18 +113,39 @@ ANOVA_LABELS = {
     "Friedman test (non-parametric)": "Friedman test",
 }
 
+FAMILY_GRAPH = "One family for the graph"
+FAMILY_CATEGORY = "One family per category (Prism's recommendation)"
+FAMILY_OPTIONS = [FAMILY_GRAPH, FAMILY_CATEGORY]      # two-way ANOVA: which comparisons are corrected together
+
+ZEROS_WILCOXON = "Ignore them (Wilcoxon)"
+ZEROS_PRATT = "Include them in the ranking (Pratt)"
+ZERO_OPTIONS = [ZEROS_WILCOXON, ZEROS_PRATT]
+
+
 DEFAULT_SETTINGS = {
     'alpha_level': 0.05,
     'test_type': "Welch's t-test (unpaired, unequal variances)",
     'alternative': "two-sided",
     'anova_type': "Welch's ANOVA",
-    'posthoc_type': "Tamhane's T2",
-    'grouped_analysis': GROUPED_SEPARATE_HOLM,
+    'posthoc_type': "Dunnett's T3",
+    'grouped_analysis': GROUPED_SEPARATE_RAW,
     'subject_col': None,
     'comparisons': COMPARE_ALL,
     'control': None,          # group (label) for COMPARE_CONTROL
     'pairs': [],              # [[label1, label2], ...] for COMPARE_SELECTED
+    'wilcoxon_zeros': ZEROS_WILCOXON,   # zero differences in Wilcoxon signed-rank tests
+    'two_way_family': FAMILY_GRAPH,     # two-way ANOVA comparisons: corrected over the graph or per category
 }
+
+
+def ci_label(alpha):
+    """'95% CI' for alpha 0.05; the CIs follow the significance level so that they agree with the p-values."""
+    lev = 100 * (1 - alpha)
+    return f"{lev:.0f}% CI" if abs(lev - round(lev)) < 1e-9 else f"{lev:g}% CI"
+
+
+def _per_category(res):
+    return res.settings.get('two_way_family') == FAMILY_CATEGORY
 
 
 class StatsError(Exception):
@@ -105,18 +156,22 @@ class StatsError(Exception):
 # Significance symbols (one canonical definition)
 # ----------------------------------------------------------------------------
 
+STAR_LEVELS = [(0.0001, '****'), (0.001, '***'), (0.01, '**'), (0.05, '*')]
+
+
 def get_significance_thresholds(alpha=0.05):
     """(threshold, symbol) pairs from most to least significant.
 
-    At alpha = 0.05 these are the GraphPad Prism levels:
-    **** p <= 0.0001, *** p <= 0.001, ** p <= 0.01, * p <= 0.05.
+    The GraphPad Prism levels, whatever alpha is: **** p <= 0.0001, *** p <= 0.001, ** p <= 0.01,
+    * p <= 0.05; anything above alpha is "ns". A smaller alpha ends the list there (alpha = 0.01: ** is the
+    weakest symbol); a larger one widens * up to alpha.
     """
-    return [
-        (alpha / 500, '****'),
-        (alpha / 50, '***'),
-        (alpha / 5, '**'),
-        (alpha, '*'),
-    ]
+    rows = [r for r in STAR_LEVELS if r[0] < alpha]
+    if alpha > STAR_LEVELS[-1][0]:
+        rows[-1] = (alpha, '*')
+    else:
+        rows.append((alpha, STAR_LEVELS[len(rows)][1]))
+    return rows
 
 
 def pval_to_annotation(p_val, alpha=0.05):
@@ -214,6 +269,7 @@ class Comparison:
     n1: int = 0
     n2: int = 0
     error: str = ""
+    note: str = ""          # shown once among the result's notes (e.g. a CI that cannot be computed)
 
 
 @dataclass
@@ -245,6 +301,11 @@ class Descriptive:
     maximum: float
 
 
+def _provenance():
+    from .. import provenance
+    return provenance
+
+
 @dataclass
 class StatsResult:
     x_col: str
@@ -263,6 +324,7 @@ class StatsResult:
     notes: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     error: str = ""
+    family_question: bool = False   # 3+ groups tested per category: the app asks how to define the family
 
     # --- lookup -----------------------------------------------------------
     def label(self, value):
@@ -314,7 +376,9 @@ class StatsResult:
             ("Selected post-hoc", self.settings.get('posthoc_type')),
             ("Grouped data analysis", self.settings.get('grouped_analysis') if grouped else "not applicable"),
             ("Subject column", self.settings.get('subject_col') or NO_SUBJECT),
-        ] + [("Note", n) for n in self.notes] + [("Warning", w) for w in self.warnings]
+        ] + [("Computed with", h) for h in _provenance().methods_lines(self)]
+          + [("Software", _provenance().versions_line())]
+          + [("Note", n) for n in self.notes] + [("Warning", w) for w in self.warnings]
           + ([("Error", self.error)] if self.error else []),
             columns=["Item", "Value"])
 
@@ -333,7 +397,7 @@ class StatsResult:
             "Test": c.test, "n1": c.n1, "n2": c.n2,
             "Statistic": c.statistic_name, "Value": c.statistic, "df": c.df,
             "Difference": c.difference_name, "Difference value": c.difference,
-            "95% CI low": c.ci_low, "95% CI high": c.ci_high,
+            f"{ci_label(self.alpha)} low": c.ci_low, f"{ci_label(self.alpha)} high": c.ci_high,
             "Effect size": c.effect_size_name, "Effect size value": c.effect_size,
             "p": c.p_value, "p (unadjusted)": c.p_unadjusted, "Multiplicity adjustment": c.adjustment,
             "Summary (on graph)": c.significance, "Error": c.error,
@@ -420,7 +484,7 @@ class StatsResult:
             out.append("Pairwise comparisons (these p-values and symbols are drawn on the graph)")
             show_raw = any(np.isfinite(c.p_unadjusted) for c in self.comparisons)
             headers = (["Category"] if grouped else []) + [
-                "Comparison", "Test", "n", "Statistic", "df", "Difference", "95% CI",
+                "Comparison", "Test", "n", "Statistic", "df", "Difference", ci_label(self.alpha),
                 "Effect size"] + (["p (unadj.)"] if show_raw else []) + ["p", "Adjusted by", "Summary"]
             rows = []
             for c in self.comparisons:
@@ -461,6 +525,13 @@ class StatsResult:
             out.append("Notes")
             out += [f"  - {n}" for n in self.notes]
             out.append("")
+        from .. import provenance
+        how = provenance.methods_lines(self)
+        if how:
+            out.append("How each test was computed")
+            out += [f"  - {h}" for h in how]
+            out.append("")
+        out += ["Software", f"  {provenance.versions_line()}", ""]
         return "\n".join(out)
 
 
@@ -508,12 +579,14 @@ def _clean(a):
     return a[np.isfinite(a)]
 
 
-def _paired_matrix(raw, names, subjects=None):
-    """Values of all groups as a (subjects x groups) matrix for paired / repeated-measures tests.
+def _paired_matrix(raw, names, subjects=None, keep_incomplete=False):
+    """Values of all groups as a (subjects x groups) matrix for paired / repeated-measures tests, and the
+    number of subjects with a missing value in some group.
 
     With ``subjects`` (one array of IDs per group) values are matched by subject ID;
     otherwise by their position within each group (row order in the data).
-    Subjects (rows) with a missing value in any group are dropped.
+    Subjects (rows) with a missing value in any group are dropped, or with ``keep_incomplete`` kept with NaN
+    (rows without any value are always dropped).
     """
     if subjects is not None:
         cols = []
@@ -524,6 +597,10 @@ def _paired_matrix(raw, names, subjects=None):
             if len(dup):
                 raise StatsError(f"subject '{dup[0]}' has more than one value in group '{name}'")
             cols.append(ser)
+        if keep_incomplete:
+            m = pd.concat(cols, axis=1, join='outer')
+            m = m.to_numpy(dtype=float)
+            return m, int((~np.isfinite(m)).any(axis=1).sum())
         m = pd.concat(cols, axis=1, join='inner')
         if m.empty:
             raise StatsError("no subject has a value in every group")
@@ -535,8 +612,247 @@ def _paired_matrix(raw, names, subjects=None):
         raise StatsError(f"paired/repeated-measures tests need the same number of rows in every group ({detail}); "
                          "set a subject column to match values by ID")
     m = np.column_stack([np.asarray(a, dtype=float) for a in raw])
+    if keep_incomplete:
+        m = m[np.isfinite(m).any(axis=1)]
+        return m, int((~np.isfinite(m)).any(axis=1).sum())
     keep = np.isfinite(m).all(axis=1)
     return m[keep], int((~keep).sum())
+
+
+def _poly_div_1mq(c, i):
+    """c / (1 - q^i) for a polynomial known to be divisible (running sum with stride i)."""
+    out = c.copy()
+    for k in range(i, len(out)):
+        out[k] += out[k - i]
+    return out
+
+
+def _mwu_null_cdf(n1, n2):
+    """Exact null distribution of the Mann-Whitney U (no ties): cumulative probabilities of U = 0 … n1·n2,
+    from the Gaussian binomial coefficient [n1+n2 choose n1]_q."""
+    size = n1 * n2 + 1
+    c = np.zeros(size + n1 + n2 + 1)
+    c[0] = 1.0
+    for i in range(1, n1 + 1):
+        c[n2 + i:] = c[n2 + i:] - c[:len(c) - (n2 + i)].copy()        # × (1 − q^(n2+i))
+        c = _poly_div_1mq(c, i)
+    pmf = c[:size]
+    return np.cumsum(pmf) / pmf.sum()
+
+
+def _signed_rank_null_cdf(n):
+    """Exact null distribution of the Wilcoxon signed-rank W+ (no ties): cumulative probabilities of 0 … n(n+1)/2."""
+    c = np.zeros(n * (n + 1) // 2 + 1)
+    c[0] = 1.0
+    for i in range(1, n + 1):
+        c[i:] = c[i:] + c[:len(c) - i].copy()
+    return np.cumsum(c) / c.sum()
+
+
+def _order_index(cdf, total, level, mean, var):
+    """k (1-based) so that the k-th smallest and k-th largest of ``total`` values bound a ``level`` CI."""
+    tail = (1 - level) / 2
+    if cdf is not None:
+        below = np.nonzero(cdf <= tail)[0]          # coverage = 1 − 2·P(U ≤ k − 1)
+        return int(below[-1]) + 1 if len(below) else 0      # 0: no interval reaches ``level``
+    z = stats.norm.ppf(1 - tail)
+    return max(1, int(math.floor(mean - z * math.sqrt(var))) + 1)
+
+
+class _RankResult:
+    def __init__(self, statistic, pvalue):
+        self.statistic, self.pvalue = statistic, pvalue
+
+
+def _exact_tail(dist, obs, alternative, centre):
+    """P value from an exact null distribution ``dist`` over integer scores 0..len-1 (probabilities).
+    Two-sided: the probability of a score at least as far from the expected score ``centre`` as the one
+    observed (the permutation-test definition; GraphPad Prism and StatXact). For a symmetric distribution
+    (no ties) this equals twice the smaller tail; with ties the distribution can be lopsided, and doubling
+    the smaller tail (R's choice) then overstates P."""
+    lower = float(dist[:obs + 1].sum())
+    upper = float(dist[obs:].sum())
+    if alternative == "less":
+        return lower
+    if alternative == "greater":
+        return upper
+    far = np.abs(2 * np.arange(len(dist)) - 2 * centre) >= abs(2 * obs - 2 * centre) - 1e-9
+    return min(1.0, float(dist[far].sum()))
+
+
+def _subset_counts(scores, k):
+    """Share of the ways to pick ``k`` of ``scores`` (whole numbers) that reach each total (the exact null
+    distribution of a rank sum with ties). Cached: a redraw of the same data costs nothing."""
+    scores = np.sort(np.asarray(scores, dtype=np.int64))
+    return _subset_counts_cached(scores.tobytes(), int(k)).copy()
+
+
+@functools.lru_cache(maxsize=64)
+def _subset_counts_cached(key, k):
+    scores = np.frombuffer(key, dtype=np.int64)
+    N, total = len(scores), int(scores.sum())
+    g = int(np.gcd.reduce(scores)) or 1           # all midranks share a factor: smaller table
+    sc = scores // g
+    top = int(sc.sum())
+    dp = np.zeros((k + 1, top + 1))
+    dp[0, 0] = 1.0
+    reach = 0
+    for i, r in enumerate(sc):
+        r = int(r)
+        reach += r
+        lo, hi = max(1, k - (N - 1 - i)), min(i + 1, k)    # rows that can still end at k
+        if lo <= hi:
+            dp[lo:hi + 1, r:reach + 1] += dp[lo - 1:hi, :reach + 1 - r]
+        if i % 16 == 15:
+            m = dp.max()
+            if m > 1e250:
+                dp /= m
+    out = np.zeros(total + 1)
+    out[::g] = dp[k][:total // g + 1]
+    return out / out.sum()
+
+
+EXACT_RANK_WORK = 4e9      # tied exact Mann-Whitney: most work (smaller n × score total × N), ~1-2 s, cached
+
+
+def mann_whitney(a, b, alternative="two-sided"):
+    """Mann-Whitney U test with an exact P value whenever the smaller group has <= 100 values (as GraphPad
+    Prism): without ties by scipy.stats.mannwhitneyu (method 'exact'); with ties from the exact distribution
+    of the tied midranks (ExPlot's own code; two-sided P as Prism and StatXact), as long as that is quick (both
+    groups 100: yes; larger groups use the normal approximation, which is then accurate to about 1e-3).
+    Otherwise the normal approximation with tie and continuity correction (scipy)."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    n1, n2 = len(a), len(b)
+    ties = len(np.unique(np.r_[a, b])) < n1 + n2
+    small = min(n1, n2) <= 100
+    r = stats.mannwhitneyu(a, b, alternative=alternative, method="exact" if small and not ties else "asymptotic",
+                           use_continuity=True)
+    N, k = n1 + n2, min(n1, n2)
+    if not (small and ties) or k * N * N * (N + 1) > EXACT_RANK_WORK:
+        return r
+    scores = np.rint(2 * stats.rankdata(np.r_[a, b])).astype(int)      # midranks doubled: whole numbers
+    if n1 <= n2:
+        dist, obs, k = _subset_counts(scores, n1), int(scores[:n1].sum()), n1
+    else:                       # count the smaller group b: a's rank sum is large exactly when b's is small
+        dist, obs, k = _subset_counts(scores, n2), int(scores[n1:].sum()), n2
+        alternative = {"less": "greater", "greater": "less"}.get(alternative, alternative)
+    return _RankResult(r.statistic, _exact_tail(dist, obs, alternative, k * (N + 1)))   # mean of 2 × rank sum
+
+
+_PERMS = {}
+
+
+def _all_permutations(n):
+    if n not in _PERMS:
+        _PERMS[n] = np.array(list(itertools.permutations(range(n))), dtype=np.int8)
+    return _PERMS[n]
+
+
+def spearman(x, y):
+    """Spearman's ρ and its two-sided p. Up to 9 pairs the p is exact (all n! orderings of the ranks, ties
+    included); the usual t approximation gives too many false positives there (about 8 % at n = 4–5).
+    From 10 pairs on, the t approximation (as scipy.stats.spearmanr)."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    r = stats.spearmanr(x, y)
+    rho, n = float(r.statistic), len(x)
+    if n > 9 or not np.isfinite(rho):
+        return rho, float(r.pvalue)
+    rx, ry = stats.rankdata(x), stats.rankdata(y)
+    rx, ry = rx - rx.mean(), ry - ry.mean()
+    perms = _all_permutations(n)
+    num = ry[perms] @ rx                       # ρ of every ordering, up to the common denominator
+    obs = float(rx @ ry)
+    p = float(np.mean(np.abs(num) >= abs(obs) - 1e-9 * max(1.0, abs(obs))))
+    return rho, p
+
+
+def paired_differences(a, b=None):
+    """a − b (b may be a number), snapped to 12 significant digits of the data's scale. Floating-point
+    subtraction otherwise splits equal differences (10.3 − 10.1 ≠ 5.2 − 5.0) and leaves tiny non-zero
+    ones, which changes the ranks, ties and zeros of a signed-rank test."""
+    a = np.asarray(a, float)
+    b = np.zeros(1) if b is None else np.asarray(b, float)
+    d = a - b
+    vals = np.abs(np.r_[a.ravel(), b.ravel()])
+    vals = vals[np.isfinite(vals)]
+    scale = float(vals.max()) if len(vals) else 0.0
+    if scale > 0:          # round to decimal places, so the result is the double nearest a short decimal
+        d = np.round(d, 11 - int(math.floor(math.log10(scale))))
+    return d
+
+
+def wilcoxon_signed_rank(a, b=None, alternative="two-sided", zeros=ZEROS_WILCOXON):
+    """Wilcoxon signed-rank test on a − b (or a), with an exact P value for fewer than 200 differences (as
+    GraphPad Prism): without ties or zeros by scipy.stats.wilcoxon (method 'exact'), otherwise from the
+    exact distribution of the tied ranks (ExPlot's own code). 200 or more: normal approximation with tie
+    and continuity correction (scipy). Zero differences: dropped before ranking (Wilcoxon's method, the
+    default here and in Prism) or, with ``zeros=ZEROS_PRATT``, ranked with the others and then dropped
+    (Pratt 1959; also what R 4.6 does)."""
+    d = paired_differences(a, b)
+    d = d[np.isfinite(d)]
+    pratt = zeros == ZEROS_PRATT and bool(np.any(d == 0))
+    nz = d[d != 0]
+    absd = np.abs(nz)
+    no_ties = len(nz) == len(d) and len(np.unique(absd)) == len(absd)
+    if no_ties and len(d) < 200:
+        return stats.wilcoxon(d, alternative=alternative, method="exact")
+    r = stats.wilcoxon(d, alternative=alternative, method="approx", correction=True,
+                       zero_method="pratt" if pratt else "wilcox")
+    if len(nz) == 0 or len(d if pratt else nz) >= 200:
+        return r
+    if pratt:                       # ranks among all |d|, zeros included; the zeros' ranks then drop out
+        scores = np.rint(2 * stats.rankdata(np.abs(d))[d != 0]).astype(int)
+    else:
+        scores = np.rint(2 * stats.rankdata(absd)).astype(int)
+    total = int(scores.sum())
+    dist = np.zeros(total + 1)
+    dist[0] = 1.0
+    for sc in scores:                                  # each score positive or negative with probability 1/2
+        dist[sc:] = dist[sc:] + dist[:total + 1 - sc]
+        dist /= 2
+    obs = int(scores[nz > 0].sum())
+    return _RankResult(r.statistic, _exact_tail(dist, obs, alternative, total / 2))
+
+
+def hodges_lehmann_two(a, b, level=0.95, with_level=False):
+    """Hodges-Lehmann estimate of the shift a − b (median of all pairwise differences) and its CI
+    (exact from the Mann-Whitney distribution for up to 10 000 pairs, normal approximation above).
+    Ranks allow only some confidence levels: the CI is the narrowest whose exact level is at least
+    ``level``; ``with_level`` also returns that exact level (Prism reports it too)."""
+    d = np.sort(np.subtract.outer(np.asarray(a, float), np.asarray(b, float)).ravel())
+    n1, n2 = len(a), len(b)
+    N = len(d)
+    cdf = _mwu_null_cdf(n1, n2) if min(n1, n2) <= 100 else None    # exact as Prism
+    k = _order_index(cdf, N, level, N / 2, n1 * n2 * (n1 + n2 + 1) / 12)
+    return _hl_out(d, k, cdf, level, with_level)
+
+
+def _hl_out(w, k, cdf, level, with_level):
+    N = len(w)
+    k = max(1, min(k, (N + 1) // 2))   # k = 0: no interval reaches ``level``; the widest one (min to max) is
+    out = (float(np.median(w)), float(w[k - 1]), float(w[N - k]))      # given with its own level, as Prism
+    exact = float(1 - 2 * cdf[k - 1]) if cdf is not None else level
+    return out + (exact,) if with_level else out
+
+
+def hodges_lehmann_one(d, level=0.95, with_level=False):
+    """Hodges-Lehmann estimate of the centre of ``d`` (median of the Walsh averages) and its CI
+    (exact from the signed-rank distribution for n <= 200, normal approximation above)."""
+    d = np.asarray(d, float)
+    n = len(d)
+    i, j = np.triu_indices(n)
+    w = np.sort((d[i] + d[j]) / 2)
+    N = len(w)
+    cdf = _signed_rank_null_cdf(n) if n <= 200 else None
+    k = _order_index(cdf, N, level, N / 2, n * (n + 1) * (2 * n + 1) / 24)
+    return _hl_out(w, k, cdf, level, with_level)
+
+
+def hl_max_coverage(n1, n2=None):
+    """Highest confidence level a Hodges-Lehmann interval can have: n1 and n2 values (two samples),
+    or n1 paired differences (n2 None)."""
+    cdf = _signed_rank_null_cdf(n1) if n2 is None else _mwu_null_cdf(n1, n2)
+    return float(1 - 2 * cdf[0])
 
 
 def _describe(category, group, values):
@@ -557,7 +873,23 @@ def _describe(category, group, values):
 # Two-group tests
 # ----------------------------------------------------------------------------
 
-def _two_sample(a_raw, b_raw, test_type, alternative, category, g1, g2, names, subjects=None):
+def _hl_level_note(category, g1, g2, names, level, target=0.95):
+    """Rank-based CIs come only at some levels: say which exact level the reported CI has."""
+    if not np.isfinite(level) or abs(level - target) < 5e-5:
+        return ""
+    want = f"{target:.0%}" if abs(target * 100 - round(target * 100)) < 1e-9 else f"{target:.1%}"
+    n1, n2 = (names[0], names[1]) if isinstance(names, (list, tuple)) and len(names) == 2 else (g1, g2)
+    where = f"{n1} vs {n2}" + (f" ({category})" if category is not None else "")
+    if level < target:
+        return (f"{where}: the groups are too small for a {want} Hodges-Lehmann CI. The CI shown is the widest "
+                f"possible (smallest to largest difference), a {level:.1%} CI, as GraphPad Prism reports it.")
+    return (f"{where}: ranks allow only certain confidence levels; the Hodges-Lehmann CI shown is the narrowest "
+            f"with at least {want}, and its exact level is {level:.2%}.")
+
+
+def _two_sample(a_raw, b_raw, test_type, alternative, category, g1, g2, names, subjects=None,
+                zeros=ZEROS_WILCOXON, level=0.95):
+    """One two-group test; the CI is at ``level`` (1 − alpha), so it agrees with the p-value."""
     if test_type not in TTEST_LABELS:
         return Comparison(category, g1, g2, test=str(test_type), error=f"unknown test '{test_type}'")
     c = Comparison(category, g1, g2, test=TTEST_LABELS[test_type])
@@ -573,7 +905,7 @@ def _two_sample(a_raw, b_raw, test_type, alternative, category, g1, g2, names, s
 
         if test_type in ("Student's t-test (unpaired, equal variances)", "Welch's t-test (unpaired, unequal variances)"):
             r = stats.ttest_ind(a, b, equal_var=test_type.startswith("Student"), alternative=alternative)
-            ci = r.confidence_interval(0.95)
+            ci = r.confidence_interval(level)
             c.statistic_name, c.df = "t", float(r.df)
             c.difference_name, c.difference = "Mean diff", float(np.mean(a) - np.mean(b))
             c.ci_low, c.ci_high = float(ci.low), float(ci.high)
@@ -581,22 +913,42 @@ def _two_sample(a_raw, b_raw, test_type, alternative, category, g1, g2, names, s
             c.effect_size_name, c.effect_size = "Cohen's d", c.difference / pooled if pooled > 0 else NAN
         elif test_type == "Paired t-test":
             r = stats.ttest_rel(a, b, alternative=alternative)
-            ci = r.confidence_interval(0.95)
+            ci = r.confidence_interval(level)
             d = a - b
             c.statistic_name, c.df = "t", float(r.df)
             c.difference_name, c.difference = "Mean of differences", float(np.mean(d))
             c.ci_low, c.ci_high = float(ci.low), float(ci.high)
             sd = np.std(d, ddof=1)
             c.effect_size_name, c.effect_size = "Cohen's dz", float(np.mean(d) / sd) if sd > 0 else NAN
+        elif test_type == RATIO_PAIRED:
+            if np.any(a <= 0) or np.any(b <= 0):
+                raise StatsError("the ratio paired t-test needs values above 0 (it compares logarithms)")
+            la, lb = np.log(a), np.log(b)
+            r = stats.ttest_rel(la, lb, alternative=alternative)
+            ci = r.confidence_interval(level)
+            c.statistic_name, c.df = "t", float(r.df)
+            c.difference_name = "Ratio (geometric mean of group 1 / group 2)"
+            c.difference = float(np.exp(np.mean(la - lb)))
+            c.ci_low, c.ci_high = float(np.exp(ci.low)), float(np.exp(ci.high))
         elif test_type == "Mann-Whitney U test (non-parametric)":
-            r = stats.mannwhitneyu(a, b, alternative=alternative, method='auto')
+            r = mann_whitney(a, b, alternative)
             c.statistic_name = "U"
-            c.difference_name, c.difference = "Median diff", float(np.median(a) - np.median(b))
+            c.difference_name = "Hodges-Lehmann difference"
+            c.difference, c.ci_low, c.ci_high, lev = hodges_lehmann_two(a, b, level, with_level=True)
+            c.note = _hl_level_note(category, g1, g2, names, lev, level)
             c.effect_size_name, c.effect_size = "Rank-biserial r", float(2 * r.statistic / (c.n1 * c.n2) - 1)
         else:  # Wilcoxon signed-rank
-            r = stats.wilcoxon(a, b, alternative=alternative)
+            r = wilcoxon_signed_rank(a, b, alternative, zeros)
             c.statistic_name = "W"
-            c.difference_name, c.difference = "Median of differences", float(np.median(a - b))
+            c.difference_name = "Hodges-Lehmann median of differences"
+            c.difference, c.ci_low, c.ci_high, lev = hodges_lehmann_one(paired_differences(a, b), level, with_level=True)
+            nzero = int(np.sum(paired_differences(a, b) == 0))
+            c.note = _hl_level_note(category, g1, g2, names, lev, level)
+            if nzero:
+                c.note = (c.note + " " if c.note else "") + (
+                    f"{nzero} pair{'s have' if nzero > 1 else ' has'} a difference of zero: "
+                    + ("ranked with the others, then left out of the signed ranks (Pratt's method)."
+                       if zeros == ZEROS_PRATT else "left out before ranking (Wilcoxon's method)."))
 
         c.statistic, c.p_value = float(r.statistic), float(r.pvalue)
         if not np.isfinite(c.p_value):
@@ -612,19 +964,12 @@ def _two_sample(a_raw, b_raw, test_type, alternative, category, g1, g2, names, s
 # ----------------------------------------------------------------------------
 
 def _welch_anova(samples):
-    k = len(samples)
-    n = np.array([len(s) for s in samples], dtype=float)
-    means = np.array([np.mean(s) for s in samples])
     var = np.array([np.var(s, ddof=1) for s in samples])
     if np.any(var <= 0):
         raise StatsError("Welch's ANOVA needs non-zero variance in every group")
-    w = n / var
-    mw = np.sum(w * means) / np.sum(w)
-    a = np.sum(w * (means - mw) ** 2) / (k - 1)
-    tmp = np.sum((1 - w / np.sum(w)) ** 2 / (n - 1))
-    f = a / (1 + 2 * (k - 2) / (k ** 2 - 1) * tmp)
-    df1, df2 = k - 1, (k ** 2 - 1) / (3 * tmp)
-    return f, df1, df2, stats.f.sf(f, df1, df2)
+    from statsmodels.stats.oneway import anova_oneway
+    r = anova_oneway([np.asarray(v, float) for v in samples], use_var="unequal", welch_correction=True)
+    return float(r.statistic), float(r.df[0]), float(r.df[1]), float(r.pvalue)
 
 
 def _rm_anova(m):
@@ -687,7 +1032,7 @@ def _omnibus(anova_type, samples, matrix, category):
 # Post-hoc tests (k > 2 groups)
 # ----------------------------------------------------------------------------
 
-def _games_howell(samples):
+def _games_howell(samples, level=0.95):
     k = len(samples)
     out = {}
     for i, j in itertools.combinations(range(k), 2):
@@ -699,11 +1044,66 @@ def _games_howell(samples):
         diff = float(np.mean(a) - np.mean(b))
         df = (va + vb) ** 2 / (va ** 2 / (len(a) - 1) + vb ** 2 / (len(b) - 1))
         t = diff / se
-        qcrit = stats.studentized_range.ppf(0.95, k, df)
+        qcrit = stats.studentized_range.ppf(level, k, df)
         out[(i, j)] = dict(p_value=float(stats.studentized_range.sf(abs(t) * math.sqrt(2), k, df)),
                            statistic_name="t", statistic=float(t), df=float(df),
                            difference_name="Mean diff", difference=diff,
                            ci_low=diff - qcrit / math.sqrt(2) * se, ci_high=diff + qcrit / math.sqrt(2) * se)
+    return out
+
+
+def smm_cdf(c, m, df):
+    """Studentized maximum modulus: P(max of m independent |Z| / sqrt(chi²_df / df) <= c)."""
+    if not c > 0:
+        return 0.0
+    if not np.isfinite(df) or df > 1e6:
+        return float((2 * stats.norm.cdf(c) - 1) ** m)
+    from scipy import integrate
+
+    def f(u):
+        return (2 * stats.norm.cdf(c * u) - 1) ** m * stats.chi2.pdf(df * u * u, df) * 2 * df * u
+    lo, hi = np.sqrt(stats.chi2.ppf([1e-12, 1 - 1e-12], df) / df)
+    v, _ = integrate.quad(f, lo, hi, limit=200, points=[1.0])
+    return float(min(max(v, 0.0), 1.0))
+
+
+_GL = np.polynomial.legendre.leggauss(96)
+
+
+def _smm_cdf_fast(c, m, df):
+    """smm_cdf on a fixed 96-point grid over the chi-square probabilities (error < 2e-5): for critical values."""
+    if not np.isfinite(df) or df > 1e6:
+        return float((2 * stats.norm.cdf(c) - 1) ** m)
+    x, w = _GL
+    u = np.sqrt(stats.chi2.ppf((x + 1) / 2, df) / df)
+    return float(np.sum(w / 2 * (2 * stats.norm.cdf(c * u) - 1) ** m))
+
+
+def smm_ppf(p, m, df):
+    from scipy import optimize
+    return float(optimize.brentq(lambda c: _smm_cdf_fast(c, m, df) - p, 1e-6, 1e4, xtol=1e-7))
+
+
+def _dunnett_t3(samples, pairs=None, level=0.95):
+    """Dunnett's T3 (Dunnett 1980): Welch t for each pair (Welch–Satterthwaite df), judged against the
+    studentized maximum modulus for the number of comparisons. Never less powerful than Tamhane's T2
+    (Šídák) and, unlike Games-Howell, holds its error rate with small groups."""
+    pairs = list(pairs) if pairs is not None else list(itertools.combinations(range(len(samples)), 2))
+    m = len(pairs)
+    out = {}
+    for i, j in pairs:
+        a, b = np.asarray(samples[i], float), np.asarray(samples[j], float)
+        va, vb = a.var(ddof=1) / len(a), b.var(ddof=1) / len(b)
+        se = math.sqrt(va + vb)
+        if se <= 0:
+            raise StatsError("Dunnett's T3 needs non-zero variance in the groups")
+        diff = float(a.mean() - b.mean())
+        df = (va + vb) ** 2 / (va ** 2 / (len(a) - 1) + vb ** 2 / (len(b) - 1))
+        t = diff / se
+        crit = smm_ppf(level, m, df)
+        out[(i, j)] = dict(p_value=1 - smm_cdf(abs(t), m, df), p_unadjusted=float(2 * stats.t.sf(abs(t), df)),
+                           statistic_name="t", statistic=float(t), df=float(df), difference_name="Mean diff",
+                           difference=diff, ci_low=diff - crit * se, ci_high=diff + crit * se)
     return out
 
 
@@ -721,6 +1121,8 @@ def _tamhane(samples, level=0.95):
         va, vb = a.var(ddof=1) / len(a), b.var(ddof=1) / len(b)
         diff = float(a.mean() - b.mean())
         se = math.sqrt(va + vb)
+        if se <= 0:
+            raise StatsError("Tamhane's T2 needs non-zero variance in the groups")
         df = (va + vb) ** 2 / (va ** 2 / (len(a) - 1) + vb ** 2 / (len(b) - 1))
         t = diff / se
         tc = stats.t.ppf(1 - tail, df)
@@ -730,27 +1132,50 @@ def _tamhane(samples, level=0.95):
     return out
 
 
-def _posthoc(posthoc_type, samples, matrix):
-    """Return (label, adjustment, {(i, j): Comparison field values}) for all i < j."""
+def _dunn_friedman(matrix, pairs=None, m=None):
+    """Dunn's comparisons after a Friedman test: ranks within each subject, z = (R_i - R_j) / sqrt(n k (k+1) / 6)
+    with the rank sums R; Bonferroni-adjusted for ``m`` comparisons (default: the pairs compared)."""
+    matrix = np.asarray(matrix, float)
+    n, k = matrix.shape
+    ranks = np.apply_along_axis(stats.rankdata, 1, matrix)
+    rsum = ranks.sum(axis=0)
+    se = math.sqrt(n * k * (k + 1) / 6.0)
+    pairs = list(itertools.combinations(range(k), 2)) if pairs is None else pairs
+    m = len(pairs) if m is None else m
+    out = {}
+    for i, j in pairs:
+        z = float((rsum[i] - rsum[j]) / se)
+        p_raw = float(2 * stats.norm.sf(abs(z)))
+        out[(i, j)] = dict(p_value=min(1.0, p_raw * m), p_unadjusted=p_raw, statistic_name="z", statistic=z,
+                           difference_name="Rank sum diff", difference=float(rsum[i] - rsum[j]))
+    return out
+
+
+def _posthoc(posthoc_type, samples, matrix, level=0.95):
+    """Return (label, adjustment, {(i, j): Comparison field values}) for all i < j; CIs at ``level``."""
     k = len(samples)
     pairs = list(itertools.combinations(range(k), 2))
     if posthoc_type == "Tukey's HSD":
         r = stats.tukey_hsd(*samples)
-        ci = r.confidence_interval(0.95)
+        ci = r.confidence_interval(level)
         return "Tukey's HSD", "Tukey", {
             (i, j): dict(p_value=float(r.pvalue[i, j]), difference_name="Mean diff",
                          difference=float(r.statistic[i, j]),
                          ci_low=float(ci.low[i, j]), ci_high=float(ci.high[i, j]))
             for i, j in pairs}
     if posthoc_type == "Games-Howell":
-        return "Games-Howell", "Games-Howell", _games_howell(samples)
+        return "Games-Howell", "Games-Howell", _games_howell(samples, level)
 
     long = pd.DataFrame({'v': np.concatenate(samples),
                          'g': np.repeat(np.arange(k), [len(s) for s in samples])})
     if posthoc_type == "Tamhane's T2":
-        return "Tamhane's T2", "Tamhane", _tamhane(samples)
+        return "Tamhane's T2", "Tamhane", _tamhane(samples, level)
+    if posthoc_type == "Dunnett's T3":
+        return "Dunnett's T3", "Dunnett T3", _dunnett_t3(samples, level=level)
     if posthoc_type == "Scheffe's test":
         label, adj, P = "Scheffé's test", "Scheffé", sp.posthoc_scheffe(long, val_col='v', group_col='g')
+    elif posthoc_type == "Dunn's test" and matrix is not None:
+        return "Dunn's test for Friedman (blocked)", "Bonferroni", _dunn_friedman(matrix)
     elif posthoc_type == "Dunn's test":
         label, adj = "Dunn's test", "Bonferroni"
         P = sp.posthoc_dunn(long, val_col='v', group_col='g', p_adjust='bonferroni')
@@ -773,8 +1198,11 @@ def _posthoc(posthoc_type, samples, matrix):
     P.index, P.columns = range(k), range(k)
     nonpar = posthoc_type in NONPARAMETRIC_POSTHOC
     out = {}
+    ranks = _mean_ranks(samples) if posthoc_type == "Dunn's test" else None
     for i, j in pairs:
-        if nonpar:
+        if ranks is not None:
+            diff_name, diff = "Mean rank diff", float(ranks[i] - ranks[j])
+        elif nonpar:
             diff_name, diff = "Median diff", float(np.median(samples[i]) - np.median(samples[j]))
         else:
             diff_name, diff = "Mean diff", float(np.mean(samples[i]) - np.mean(samples[j]))
@@ -807,16 +1235,26 @@ def wanted_pairs(names, s):
     return None
 
 
+def _mean_ranks(samples):
+    """Mean rank of each group when all values are ranked together (as Dunn's test and Prism report)."""
+    r = stats.rankdata(np.concatenate(samples))
+    edges = np.cumsum([0] + [len(x) for x in samples])
+    return [float(r[edges[i]:edges[i + 1]].mean()) for i in range(len(samples))]
+
+
 def _sidak(p, m):
+    """Šídák-adjusted p for m comparisons; a missing p stays missing (it is not 'p = 1')."""
+    if not np.isfinite(p):
+        return NAN
     return float(-math.expm1(m * math.log1p(-p))) if p < 1 else 1.0
 
 
-def _planned(anova_type, samples, matrix, pairs, control_mode, alpha=0.05):
+def _planned(anova_type, samples, matrix, pairs, control_mode, alpha=0.05, zeros=ZEROS_WILCOXON):
     """Comparisons for a subset of pairs, corrected for that number of comparisons only.
 
     Returns (label, adjustment, {(i, j): Comparison fields}).
     One-way ANOVA: Dunnett (vs control) or Šídák with the pooled ANOVA variance;
-    Welch's ANOVA: Welch t-tests, Šídák; repeated measures: paired t-tests, Šídák;
+    Welch's ANOVA: Dunnett's T3; repeated measures: paired t-tests, Šídák;
     Kruskal-Wallis: Dunn's test, Bonferroni; Friedman: Wilcoxon signed-rank, Šídák.
     """
     m = len(pairs)
@@ -824,16 +1262,13 @@ def _planned(anova_type, samples, matrix, pairs, control_mode, alpha=0.05):
     if anova_type == "One-way ANOVA" and control_mode:
         c = pairs[0][0]
         others = [j for _, j in pairs]
-        try:   # p-values come from a numerical integration: fix the seed so results are reproducible
-            r = stats.dunnett(*[samples[j] for j in others], control=samples[c], rng=0)
-        except TypeError:
-            r = stats.dunnett(*[samples[j] for j in others], control=samples[c], random_state=0)
-        ci = r.confidence_interval(1 - alpha)
-        for k, j in enumerate(others):
-            # Prism convention: difference = control - treatment
-            out[(c, j)] = dict(p_value=float(r.pvalue[k]), statistic_name="t", statistic=-float(r.statistic[k]),
-                               difference_name="Mean diff", difference=-float(ci.low[k] + ci.high[k]) / 2,
-                               ci_low=-float(ci.high[k]), ci_high=-float(ci.low[k]))
+        # exact multivariate t integral: scipy.stats.dunnett integrates by quasi-Monte Carlo, and for small
+        # p-values its result changes by a factor of two with the seed (which can change the stars)
+        arr = [np.asarray(v, float) for v in samples]
+        ns = [len(v) for v in arr]
+        df = sum(ns) - len(arr)
+        mse = sum(((v - v.mean()) ** 2).sum() for v in arr) / df       # the ANOVA's pooled error, as Prism
+        out = dunnett_pooled([v.mean() for v in arr], ns, mse, df, c, others, 1 - alpha)
         return "Dunnett's multiple comparisons", f"Dunnett (m={m})", out
     if anova_type == "One-way ANOVA":
         n_total, k = sum(len(v) for v in samples), len(samples)
@@ -854,11 +1289,14 @@ def _planned(anova_type, samples, matrix, pairs, control_mode, alpha=0.05):
                              'g': np.repeat(np.arange(len(samples)), [len(v) for v in samples])})
         P = sp.posthoc_dunn(long, val_col='v', group_col='g', p_adjust=None)
         P.index, P.columns = range(len(samples)), range(len(samples))
+        ranks = _mean_ranks(samples)
         for i, j in pairs:
             p_raw = float(P.loc[i, j])
-            out[(i, j)] = dict(p_value=min(1.0, p_raw * m), p_unadjusted=p_raw, difference_name="Median diff",
-                               difference=float(np.median(samples[i]) - np.median(samples[j])))
+            out[(i, j)] = dict(p_value=min(1.0, p_raw * m), p_unadjusted=p_raw, difference_name="Mean rank diff",
+                               difference=float(ranks[i] - ranks[j]))
         return "Dunn's multiple comparisons", f"Bonferroni (m={m})", out
+    if anova_type == "Welch's ANOVA":
+        return "Dunnett's T3", f"Dunnett T3 (m={m})", _dunnett_t3(samples, pairs, 1 - alpha)
     for i, j in pairs:
         a, b = samples[i], samples[j]
         if anova_type == "Repeated measures ANOVA":
@@ -867,42 +1305,173 @@ def _planned(anova_type, samples, matrix, pairs, control_mode, alpha=0.05):
             diff, se, df = float(d.mean()), float(d.std(ddof=1) / math.sqrt(len(d))), len(d) - 1
             name, stat = "t", float(r.statistic)
         elif anova_type == "Friedman test (non-parametric)":
-            r = stats.wilcoxon(a, b)
+            r = wilcoxon_signed_rank(a, b, zeros=zeros)
             out[(i, j)] = dict(p_value=_sidak(float(r.pvalue), m), p_unadjusted=float(r.pvalue),
                                statistic_name="W", statistic=float(r.statistic), difference_name="Median diff",
                                difference=float(np.median(a - b)))
             continue
-        else:  # Welch's ANOVA
-            r = stats.ttest_ind(a, b, equal_var=False)
-            va, vb = a.var(ddof=1) / len(a), b.var(ddof=1) / len(b)
-            diff, se = float(a.mean() - b.mean()), math.sqrt(va + vb)
-            df = (va + vb) ** 2 / (va ** 2 / (len(a) - 1) + vb ** 2 / (len(b) - 1))
-            name, stat = "t", float(r.statistic)
+        else:
+            raise StatsError(f"no planned comparisons for '{anova_type}'")
         tcrit = stats.t.ppf(1 - (-math.expm1(math.log1p(-alpha) / m)) / 2, df)
         out[(i, j)] = dict(p_value=_sidak(float(r.pvalue), m), p_unadjusted=float(r.pvalue), statistic_name=name,
                            statistic=stat, df=float(df), difference_name="Mean diff", difference=diff,
                            ci_low=diff - tcrit * se, ci_high=diff + tcrit * se)
     label = {"Repeated measures ANOVA": "Paired t-tests, Šídák-adjusted",
              "Friedman test (non-parametric)": "Wilcoxon signed-rank tests, Šídák-adjusted"}.get(
-        anova_type, "Welch's t-tests, Šídák-adjusted")
+        anova_type, anova_type)
     return label, f"Šídák (m={m})", out
+
+
+def tukey_pooled(means, ns, mse, df, pairs, level=0.95):
+    """Tukey-Kramer comparisons of ``pairs`` with a given pooled error (MS, df), e.g. from a two-way ANOVA.
+    The studentized range uses the number of means compared (len(means))."""
+    k = len(means)
+    qcrit = stats.studentized_range.ppf(level, k, df)
+    out = {}
+    for i, j in pairs:
+        se = math.sqrt(mse * (1 / ns[i] + 1 / ns[j]))
+        diff = float(means[i] - means[j])
+        out[(i, j)] = dict(p_value=float(stats.studentized_range.sf(abs(diff) / se * math.sqrt(2), k, df)),
+                           statistic_name="q", statistic=abs(diff) / se * math.sqrt(2), df=float(df),
+                           difference_name="Mean diff", difference=diff,
+                           ci_low=diff - qcrit / math.sqrt(2) * se, ci_high=diff + qcrit / math.sqrt(2) * se)
+    return out
+
+
+_GH = np.polynomial.hermite_e.hermegauss(80)          # ∫ φ(y) g(y) dy ≈ Σ w g(x) / √(2π)
+
+
+def dunnett_coverage(c, lam, df, fast=False):
+    """P(|T_i| ≤ c for all i) for Dunnett's multivariate t with correlations λ_i·λ_j (λ_i = √(n_i/(n_i+n_0))).
+
+    Exact up to quadrature (no simulation): with T_i = (√(1−λ_i²)·Y_i + λ_i·Y_0)/S the probability is a
+    double integral over Y_0 (Gauss-Hermite) and S = √(χ²_df/df), integrated adaptively (or on the
+    96-point grid when ``fast``, for critical values)."""
+    lam = np.asarray(lam, float)
+    y, wy = _GH
+    wy = wy / math.sqrt(2 * math.pi)
+    sq = np.sqrt(1 - lam ** 2)[:, None]
+
+    def inner(s):                                       # given S = s: average over Y_0
+        hi = stats.norm.cdf((c * s - lam[:, None] * y) / sq)
+        lo = stats.norm.cdf((-c * s - lam[:, None] * y) / sq)
+        return float(np.sum(wy * np.prod(hi - lo, axis=0)))
+    if not np.isfinite(df) or df > 1e6:
+        return inner(1.0)
+    if fast:
+        x, w = _GL
+        return float(sum(wi / 2 * inner(math.sqrt(stats.chi2.ppf((xi + 1) / 2, df) / df)) for xi, wi in zip(x, w)))
+    from scipy import integrate
+    dens = lambda s: 2 * s * df * stats.chi2.pdf(s * s * df, df)        # noqa: E731  density of S
+    hi = math.sqrt(stats.chi2.ppf(1 - 1e-13, df) / df)
+    val, _ = integrate.quad(lambda s: inner(s) * dens(s), 0, hi, epsabs=1e-12, epsrel=1e-10, limit=200)
+    return float(val)
+
+
+def dunnett_pooled(means, ns, mse, df, control, others, level=0.95):
+    """Dunnett's comparisons of each group in ``others`` with ``control`` using a given pooled error.
+    Two-sided p-values from the exact multivariate t integral (see dunnett_coverage)."""
+    m = len(others)
+    n0 = ns[control]
+    lam = [math.sqrt(ns[j] / (ns[j] + n0)) for j in others]
+
+    def coverage(c, fast=False):
+        if m == 1:
+            return float(1 - 2 * stats.t.sf(c, df))
+        return dunnett_coverage(c, lam, df, fast)
+    from scipy import optimize
+    crit = optimize.brentq(lambda c: coverage(c, True) - level, 0.1, 50, xtol=1e-7)
+    if m > 1:            # polish on the exact integral (the grid is off by ~1e-5): two secant steps
+        c0, c1 = crit, crit * (1 + 1e-4)
+        f0, f1 = coverage(c0) - level, coverage(c1) - level
+        for _ in range(2):
+            if f1 == f0:
+                break
+            c0, c1 = c1, c1 - f1 * (c1 - c0) / (f1 - f0)
+            f0, f1 = f1, coverage(c1) - level
+        crit = c1
+    out = {}
+    for j in others:
+        se = math.sqrt(mse * (1 / ns[j] + 1 / n0))
+        diff = float(means[control] - means[j])          # Prism: control − treatment
+        t = diff / se
+        out[(control, j)] = dict(p_value=min(1.0, max(0.0, 1 - coverage(abs(t)))), statistic_name="t",
+                                 statistic=float(t), df=float(df), difference_name="Mean diff", difference=diff,
+                                 ci_low=diff - crit * se, ci_high=diff + crit * se)
+    return out
 
 
 def _holm_sidak(p_values):
     """Holm-Šídák step-down adjusted p-values (same order as the input)."""
+    from statsmodels.stats.multitest import multipletests
     p = np.asarray(p_values, dtype=float)
-    m = len(p)
-    adj = np.empty(m)
-    running = 0.0
-    for rank, idx in enumerate(np.argsort(p)):
-        running = max(running, -math.expm1((m - rank) * math.log1p(-p[idx])) if p[idx] < 1 else 1.0)
-        adj[idx] = min(running, 1.0)
+    adj = np.full(len(p), np.nan)
+    ok = np.isfinite(p)
+    if ok.any():
+        adj[ok] = multipletests(p[ok], method="holm-sidak")[1]
     return adj
 
 
 # ----------------------------------------------------------------------------
 # Analysis of one set of groups
 # ----------------------------------------------------------------------------
+
+def _mixed_one_way(res, full, groups, names, category, s, where, gaps):
+    """Repeated measures with missing values: REML mixed model (random subject intercept, Satterthwaite df)
+    for the omnibus test, so subjects with gaps keep their values; paired t-tests (Šídák) on the subjects
+    measured in both groups of each pair, as with complete data."""
+    from . import mixed
+    alpha, k = res.alpha, len(groups)
+    rows, cols = np.nonzero(np.isfinite(full))
+    label = "Mixed-effects model (REML), repeated measures"
+    o = OmnibusTest(category, label, n_groups=k, n_total=len(rows))
+    try:
+        fit, (F, q, ddf, p) = mixed.one_way(full[rows, cols], cols, rows, k)
+        o.statistic_name, o.statistic, o.df1, o.df2, o.p_value = "F", F, float(q), ddf, p
+        o.extra = {"Subjects": full.shape[0], "Subjects with missing values": gaps,
+                   "SD between subjects": math.sqrt(fit.s2_subject), "SD residual": math.sqrt(fit.s2_residual)}
+        if not np.isfinite(p):
+            raise StatsError("the model returned no p-value (e.g. all values identical)")
+    except (mixed.MixedError, StatsError, np.linalg.LinAlgError) as e:
+        o.p_value, o.error = NAN, str(e)
+    o.significance = pval_to_annotation(o.p_value, alpha)
+    res.omnibus.append(o)
+    res.notes.append(
+        f"{where}{gaps} subject{'s' if gaps != 1 else ''} {'have' if gaps != 1 else 'has'} missing values, so a "
+        "mixed-effects model (REML, random intercept per subject; Satterthwaite df, as R's lmerTest) replaces "
+        "the repeated measures ANOVA: every subject's available values are used. It assumes sphericity (no "
+        "Greenhouse-Geisser correction is defined for incomplete data).")
+    pairs = wanted_pairs(names, s)
+    if pairs is not None and not pairs:
+        res.notes.append(f"{where}no comparisons selected.")
+        return
+    pairs = list(itertools.combinations(range(k), 2)) if pairs is None else pairs
+    m = len(pairs)
+    if s['posthoc_type'] != PAIRED_POSTHOC and wanted_pairs(names, s) is None:
+        res.notes.append(f"{where}with missing values the groups are compared by paired t-tests on the subjects "
+                         f"measured in both (Šídák-adjusted); the post-hoc setting ({s['posthoc_type']}) is not used.")
+    for i, j in pairs:
+        ok = np.isfinite(full[:, i]) & np.isfinite(full[:, j])
+        a, b = full[ok, i], full[ok, j]
+        c = Comparison(category, groups[i], groups[j], test="Paired t-tests, Šídák-adjusted",
+                       adjustment=f"Šídák (m={m})", n1=len(a), n2=len(b))
+        if len(a) < 2:
+            c.error = "fewer than 2 subjects measured in both groups"
+        else:
+            d = a - b
+            diff, se, df = float(d.mean()), float(d.std(ddof=1) / math.sqrt(len(d))), len(d) - 1
+            if se > 0:
+                tv = diff / se
+                p_raw = float(2 * stats.t.sf(abs(tv), df))
+                tcrit = stats.t.ppf(1 - (-math.expm1(math.log1p(-alpha) / m)) / 2, df)
+                c.p_value, c.p_unadjusted, c.statistic_name, c.statistic, c.df = _sidak(p_raw, m), p_raw, "t", tv, float(df)
+                c.difference_name, c.difference = "Mean diff", diff
+                c.ci_low, c.ci_high = diff - tcrit * se, diff + tcrit * se
+            else:
+                c.error = "no variation in the paired differences: no test"
+        c.significance = pval_to_annotation(c.p_value, alpha)
+        res.comparisons.append(c)
+
 
 def _analyze(res, raw, category, s, subj=None):
     """Compare the groups in ``raw`` ({group: values incl. NaN}) and append results to ``res``.
@@ -922,16 +1491,32 @@ def _analyze(res, raw, category, s, subj=None):
 
     if len(groups) == 2:
         c = _two_sample(raw[groups[0]], raw[groups[1]], s['test_type'], s['alternative'],
-                        category, groups[0], groups[1], names, ids)
+                        category, groups[0], groups[1], names, ids, s.get('wilcoxon_zeros', ZEROS_WILCOXON), 1 - alpha)
         c.significance = pval_to_annotation(c.p_value, alpha)
         res.comparisons.append(c)
+        if s['test_type'] in PAIRED_TWO_SAMPLE and not c.error:
+            try:
+                _, gaps = _paired_matrix([raw[g] for g in groups], names, ids, keep_incomplete=True)
+            except StatsError:
+                gaps = 0
+            if gaps:
+                res.notes.append(f"{where}{gaps} subject{'s' if gaps != 1 else ''} with a value in only one group "
+                                 f"{'were' if gaps != 1 else 'was'} left out of the paired test.")
         return
 
     anova_type, posthoc_type = s['anova_type'], s['posthoc_type']
     matrix = None
     try:
         if anova_type in REPEATED_OMNIBUS:
+            full, gaps = _paired_matrix([raw[g] for g in groups], names, ids, keep_incomplete=True)
+            if gaps and anova_type == "Repeated measures ANOVA":
+                _mixed_one_way(res, full, groups, names, category, s, where, gaps)
+                return
             matrix, _ = _paired_matrix([raw[g] for g in groups], names, ids)
+            if gaps:
+                res.notes.append(f"{where}{gaps} subject{'s' if gaps != 1 else ''} without a value in every group "
+                                 f"{'were' if gaps != 1 else 'was'} left out: the "
+                                 f"{ANOVA_LABELS.get(anova_type, anova_type)} needs complete subjects.")
             samples = [matrix[:, i] for i in range(len(groups))]
         else:
             samples = [_clean(raw[g]) for g in groups]
@@ -956,15 +1541,18 @@ def _analyze(res, raw, category, s, subj=None):
                 raise StatsError("paired tests need a repeated measures ANOVA or a Friedman test "
                                  "(the same subjects in every group)")
             label, adj, ph = _planned(anova_type, samples, matrix,
-                                      list(itertools.combinations(range(len(groups)), 2)), False, alpha)
+                                      list(itertools.combinations(range(len(groups)), 2)), False, alpha,
+                                      s.get('wilcoxon_zeros', ZEROS_WILCOXON))
         elif pairs is None:
-            label, adj, ph = _posthoc(posthoc_type, samples, matrix if posthoc_type in BLOCKED_POSTHOC else None)
+            label, adj, ph = _posthoc(posthoc_type, samples, matrix if posthoc_type in BLOCKED_POSTHOC else None,
+                                      1 - alpha)
         elif not pairs:
             res.notes.append(f"{where}no comparisons selected.")
             label, adj, ph = "", "none", {}
         else:
             label, adj, ph = _planned(anova_type, samples, matrix, pairs,
-                                      s.get('comparisons') == COMPARE_CONTROL, alpha)
+                                      s.get('comparisons') == COMPARE_CONTROL, alpha,
+                                      s.get('wilcoxon_zeros', ZEROS_WILCOXON))
         err = ""
     except Exception as e:
         label, adj, ph, err = str(posthoc_type), "none", {}, str(e)
@@ -977,6 +1565,15 @@ def _analyze(res, raw, category, s, subj=None):
         c.error = err if not np.isfinite(c.p_value) else ""
         c.significance = pval_to_annotation(c.p_value, alpha)
         res.comparisons.append(c)
+    hint = ""
+    if label.startswith("Dunnett's T3") and min(len(x) for x in samples) >= 50:
+        hint = ("All groups have 50 or more values: Games-Howell (Format › Statistics › Post-hoc test) has a "
+                "little more power than Dunnett's T3 at this size.")
+    elif label == "Tamhane's T2":
+        hint = ("Dunnett's T3 compares the same pairs with the same Welch t-tests and is never less sensitive "
+                "than Tamhane's T2; consider it (Format › Statistics › Post-hoc test).")
+    if hint and hint not in res.notes:
+        res.notes.append(hint)
     if np.isfinite(o.p_value) and o.p_value > alpha:
         res.notes.append(f"{where}the omnibus test is not significant (p = {format_p(o.p_value)}); "
                          "interpret the post-hoc comparisons with caution.")
@@ -1036,8 +1633,45 @@ def _two_way_anova(res, data, x_col, hue_col, value_col, x_levels, hue_levels):
     if not pairs:
         res.notes.append("No comparisons selected.")
         return
-    m = len(pairs)
-    tcrit = stats.t.ppf(1 - (-math.expm1(math.log1p(-0.05) / m)) / 2, dfr)
+    mode = res.settings.get('comparisons', COMPARE_ALL)
+    k = len(hue_levels)
+    if k >= 3 and mode in (COMPARE_ALL, COMPARE_CONTROL):
+        # Prism: Tukey for all pairs, Dunnett vs the control, with the two-way ANOVA's pooled error; the
+        # categories are one family by a Šídák step over them (CIs at the matching level)
+        n_cat = 1 if _per_category(res) else len(x_levels)
+        level = (1 - res.alpha) ** (1 / n_cat)
+        idx = {h: i for i, h in enumerate(hue_levels)}
+        for x in x_levels:
+            means = [float(np.mean(cells[(x, h)])) for h in hue_levels]
+            ns = [len(cells[(x, h)]) for h in hue_levels]
+            if mode == COMPARE_ALL:
+                got = tukey_pooled(means, ns, mse, dfr, [(idx[a], idx[b]) for a, b in hue_pairs], level)
+                name, adj = "Tukey's multiple comparisons (two-way ANOVA)", "Tukey"
+            else:
+                c0 = idx[hue_pairs[0][0]]
+                got = dunnett_pooled(means, ns, mse, dfr, c0, [idx[b] for _, b in hue_pairs], level)
+                name, adj = "Dunnett's multiple comparisons (two-way ANOVA)", "Dunnett"
+            for h1, h2 in hue_pairs:
+                f = dict(got[(idx[h1], idx[h2])])
+                p_within = f.pop("p_value")
+                c = Comparison(x, h1, h2, test=name, p_value=_sidak(p_within, n_cat) if n_cat > 1 else p_within,
+                               adjustment=(f"{adj} within the category, then Šídák across {n_cat} categories"
+                                           if n_cat > 1 else adj),
+                               n1=len(cells[(x, h1)]), n2=len(cells[(x, h2)]), **f)
+                c.significance = pval_to_annotation(c.p_value, res.alpha)
+                res.comparisons.append(c)
+        how = "Tukey (all pairs)" if mode == COMPARE_ALL else "Dunnett (each vs the control)"
+        res.notes.append(f"Groups are compared within each category by {how}, using the pooled residual variance "
+                         f"of the two-way ANOVA (MS = {_fmt(mse)}, df = {_fmt(dfr)}), as GraphPad Prism does. "
+                         + (f"All comparisons of the graph form one family: the p-values are also Šídák-adjusted "
+                            f"across the {n_cat} categories, and the {1 - res.alpha:.0%} CIs hold for the whole graph. "
+                            if n_cat > 1 else
+                            "Each category is its own family (corrected within the category only). "
+                            if len(x_levels) > 1 else "") + "All comparisons are two-sided.")
+        _two_way_assumptions(res, cells, x_name, h_name)
+        return
+    m = len(hue_pairs) if _per_category(res) else len(pairs)
+    tcrit = stats.t.ppf(1 - (-math.expm1(math.log1p(-res.alpha) / m)) / 2, dfr)
     for x, h1, h2 in pairs:
         a, b = cells[(x, h1)], cells[(x, h2)]
         diff = float(np.mean(a) - np.mean(b))
@@ -1052,7 +1686,16 @@ def _two_way_anova(res, data, x_col, hue_col, value_col, x_levels, hue_levels):
                        ci_low=diff - tcrit * se, ci_high=diff + tcrit * se, n1=len(a), n2=len(b))
         c.significance = pval_to_annotation(c.p_value, res.alpha)
         res.comparisons.append(c)
+    res.notes.append(f"Groups are compared within each category using the pooled residual variance of the "
+                     f"two-way ANOVA (MS = {_fmt(mse)}, df = {_fmt(dfr)}). p-values and {1 - res.alpha:.0%} CIs are "
+                     + (f"Šídák-adjusted for the {m} comparison{'s' if m > 1 else ''} within each category (each "
+                        "category is its own family)." if _per_category(res) and len(x_levels) > 1 else
+                        f"Šídák-adjusted for all {m} comparisons in this graph (one family).")
+                     + " All comparisons are two-sided.")
+    _two_way_assumptions(res, cells, x_name, h_name)
 
+
+def _two_way_assumptions(res, cells, x_name, h_name):
     bf = stats.levene(*[v for v in cells.values() if len(v) > 1], center='median')
     if np.isfinite(bf.pvalue) and bf.pvalue < 0.05:
         sds = [np.std(v, ddof=1) for v in cells.values() if len(v) > 1]
@@ -1060,11 +1703,232 @@ def _two_way_anova(res, data, x_col, hue_col, value_col, x_levels, hue_levels):
                             f"SD ranges from {_fmt(min(sds))} to {_fmt(max(sds))}). The two-way ANOVA assumes equal "
                             "variances and its pooled error is unreliable here. Use 'Separate tests per category' "
                             "with Welch's t-test / Welch's ANOVA instead.")
-    res.notes.append(f"Two-way ANOVA with Type III sums of squares (factors: '{x_name}' and '{h_name}'). "
-                     "It assumes independent values, normally distributed residuals and equal variances.")
-    res.notes.append(f"Groups are compared within each category using the pooled residual variance of the "
-                     f"two-way ANOVA (MS = {_fmt(mse)}, df = {_fmt(dfr)}). p-values and 95% CIs are Šídák-adjusted "
-                     f"for all {m} comparisons in this graph (one family). All comparisons are two-sided.")
+    res.notes.insert(0, f"Two-way ANOVA with Type III sums of squares (factors: '{x_name}' and '{h_name}'). "
+                        "It assumes independent values, normally distributed residuals and equal variances.")
+
+
+def gg_epsilon(cov):
+    """Greenhouse-Geisser epsilon of a covariance matrix of k repeated measures."""
+    k = cov.shape[0]
+    if k < 3:
+        return 1.0
+    c = np.linalg.qr(np.vstack([np.ones(k), np.eye(k)[:-1]]).T)[0][:, 1:]    # orthonormal contrasts
+    m = c.T @ cov @ c
+    tr = np.trace(m)
+    den = (k - 1) * np.trace(m @ m)
+    return float(min(1.0, max(1.0 / (k - 1), tr * tr / den))) if den > 0 else 1.0
+
+
+def two_way_rm_table(y, levels_a, groups):
+    """Split-plot ANOVA.  ``y``: {group: array (subjects × a)} complete; returns a dict of sums of squares,
+    degrees of freedom, F, p (GG-corrected for the repeated factor) and the cell means / counts."""
+    a = len(levels_a)
+    allv = np.vstack([y[g] for g in groups])
+    n_j = {g: y[g].shape[0] for g in groups}
+    N = allv.shape[0]
+    G = allv.mean()
+    subj_mean = allv.mean(axis=1)
+    group_of = np.concatenate([[j] * n_j[g] for j, g in enumerate(groups)])
+    gm = np.array([y[g].mean() for g in groups])
+    ss_b = float(sum(n_j[g] * a * (gm[j] - G) ** 2 for j, g in enumerate(groups)))
+    ss_sb = float(a * np.sum((subj_mean - gm[group_of]) ** 2))
+    cell = np.array([y[g].mean(axis=0) for g in groups])              # groups × a
+    resid = allv - subj_mean[:, None] - cell[group_of] + gm[group_of][:, None]
+    ss_asb = float(np.sum(resid ** 2))
+    # repeated factor and interaction: type III (unweighted means over groups), from the within stratum
+    import statsmodels.formula.api as smf
+    from statsmodels.stats.anova import anova_lm
+    dev = (allv - subj_mean[:, None]).ravel()
+    df_m = pd.DataFrame({"d": dev, "a": np.tile(np.arange(a), N), "b": np.repeat(group_of, a)})
+    model = smf.ols("d ~ C(a, Sum) + C(a, Sum):C(b, Sum)", data=df_m).fit()
+    t3 = anova_lm(model, typ=3)
+    ss_a = float(t3.loc["C(a, Sum)", "sum_sq"])
+    ss_ab = float(t3.loc["C(a, Sum):C(b, Sum)", "sum_sq"])
+    k = len(groups)
+    df_b, df_sb = k - 1, N - k
+    df_a, df_ab, df_asb = a - 1, (a - 1) * (k - 1), (a - 1) * (N - k)
+    cov = sum((y[g] - y[g].mean(axis=0)).T @ (y[g] - y[g].mean(axis=0)) for g in groups) / df_sb
+    eps = gg_epsilon(cov)
+    ms = {"b": ss_b / df_b, "sb": ss_sb / df_sb, "a": ss_a / df_a, "ab": ss_ab / df_ab, "asb": ss_asb / df_asb}
+    out = {"eps": eps, "ms": ms, "N": N, "cell": cell, "n": n_j,
+           "ss": {"b": ss_b, "sb": ss_sb, "a": ss_a, "ab": ss_ab, "asb": ss_asb},
+           "df": {"b": df_b, "sb": df_sb, "a": df_a, "ab": df_ab, "asb": df_asb}}
+    out["F"] = {"b": ms["b"] / ms["sb"], "a": ms["a"] / ms["asb"], "ab": ms["ab"] / ms["asb"]}
+    out["p"] = {"b": float(stats.f.sf(out["F"]["b"], df_b, df_sb)),
+                "a": float(stats.f.sf(out["F"]["a"], df_a * eps, df_asb * eps)),
+                "ab": float(stats.f.sf(out["F"]["ab"], df_ab * eps, df_asb * eps))}
+    out["p_sphericity"] = {"a": float(stats.f.sf(out["F"]["a"], df_a, df_asb)),
+                           "ab": float(stats.f.sf(out["F"]["ab"], df_ab, df_asb))}
+    return out
+
+
+def _two_way_rm_anova(res, data, x_col, hue_col, value_col, subject_col, x_levels, hue_levels):
+    """Two-way ANOVA with repeated measures over the X categories (each subject measured at every X,
+    and belonging to one group), Greenhouse-Geisser corrected; Šídák comparisons of the groups at each X
+    with the error of that X alone (the groups' pooled variance there, df = subjects − groups). A within-cell
+    error pooled over all X assumes the scatter is the same at every X; when it grows over X (common over
+    time) that makes the comparisons at the noisy X too liberal (family-wise error 0.08–0.12 in simulation)."""
+    x_name, h_name = res.x_label or x_col, res.hue_label or hue_col
+    d = data[np.isfinite(data[value_col].to_numpy(dtype=float))]
+    d = d[d[subject_col].notna()]
+    shared = d.groupby(subject_col)[hue_col].nunique()
+    y, wide_all, dropped, n_subj = {}, {}, [], 0
+    for h in hue_levels:
+        sub = d[d[hue_col] == h]
+        wide = sub.pivot_table(index=subject_col, columns=x_col, values=value_col, aggfunc="mean")
+        wide = wide.reindex(columns=[x for x in x_levels if x in wide.columns])
+        full = wide.reindex(columns=x_levels).dropna()
+        dropped += [str(s) for s in wide.index if s not in full.index]
+        y[h] = full.to_numpy(dtype=float)
+        wide_all[h] = wide.reindex(columns=x_levels)
+        n_subj += len(full)
+        for x in x_levels:
+            v = sub.loc[sub[x_col] == x, value_col].to_numpy(dtype=float)
+            if len(v):
+                res.descriptives.append(_describe(x, h, v))
+    error = ""
+    if (shared > 1).any():
+        error = ("each subject must belong to one group (the same subject ID appears in several groups: "
+                 + ", ".join(map(str, list(shared[shared > 1].index)[:5])) + "). Give the subjects of each "
+                 "group their own IDs; designs where every subject gets every treatment are not supported.")
+    elif dropped:
+        _two_way_rm_mixed(res, wide_all, x_levels, hue_levels, x_name, h_name, subject_col, dropped)
+        return
+    elif any(len(v) < 2 for v in y.values()):
+        error = "every group needs at least 2 subjects measured at every X category."
+    if error:
+        res.omnibus.append(OmnibusTest(None, "Two-way repeated measures ANOVA", error=error))
+        return
+    t = two_way_rm_table(y, x_levels, hue_levels)
+    eps = t["eps"]
+    for key, name, n_levels in (("ab", f"Interaction ({x_name} × {h_name})", 0),
+                                ("a", f"{x_name} (repeated)", len(x_levels)),
+                                ("b", f"{h_name} (between subjects)", len(hue_levels))):
+        within = key != "b"
+        df1 = t["df"][key] * (eps if within else 1)
+        df2 = t["df"]["asb" if within else "sb"] * (eps if within else 1)
+        o = OmnibusTest(None, f"Two-way RM ANOVA – {name}", statistic_name="F", statistic=float(t["F"][key]),
+                        df1=float(df1), df2=float(df2), p_value=t["p"][key],
+                        n_groups=n_levels or len(x_levels) * len(hue_levels), n_total=n_subj)
+        o.significance = pval_to_annotation(o.p_value, res.alpha)
+        res.omnibus.append(o)
+    dfwc = float(sum(len(v) - 1 for v in y.values()))               # subjects − groups
+    mswc = [float(sum(((v[:, i] - v[:, i].mean()) ** 2).sum() for v in y.values()) / dfwc)
+            for i in range(len(x_levels))]                          # error at each X alone
+    hue_names = [res.label(h) for h in hue_levels]
+    chosen = wanted_pairs(hue_names, res.settings)
+    hue_pairs = ([(hue_levels[i], hue_levels[j]) for i, j in chosen] if chosen is not None
+                 else list(itertools.combinations(hue_levels, 2)))
+    pairs = [(i, x, h1, h2) for i, x in enumerate(x_levels) for h1, h2 in hue_pairs]
+    m = len(hue_pairs) if _per_category(res) else len(pairs)
+    tcrit = stats.t.ppf(1 - (-math.expm1(math.log1p(-res.alpha) / m)) / 2, dfwc) if m else math.nan
+    gi = {h: j for j, h in enumerate(hue_levels)}
+    for i, x, h1, h2 in pairs:
+        n1, n2 = t["n"][h1], t["n"][h2]
+        diff = float(t["cell"][gi[h1], i] - t["cell"][gi[h2], i])
+        se = math.sqrt(mswc[i] * (1 / n1 + 1 / n2))
+        tv = diff / se if se > 0 else math.nan
+        p_raw = float(2 * stats.t.sf(abs(tv), dfwc))
+        c = Comparison(x, h1, h2, test="Šídák's multiple comparisons (two-way RM ANOVA)",
+                       adjustment=f"Šídák (m={m})", p_unadjusted=p_raw,
+                       p_value=_sidak(p_raw, m),
+                       statistic_name="t", statistic=float(tv), df=float(dfwc), difference_name="Mean diff",
+                       difference=diff, ci_low=diff - tcrit * se, ci_high=diff + tcrit * se, n1=n1, n2=n2)
+        if not se > 0:
+            c.p_value = c.p_unadjusted = c.ci_low = c.ci_high = NAN
+            c.error = f"no variation within the groups at this '{x_name}' category: no test"
+        c.significance = pval_to_annotation(c.p_value, res.alpha)
+        res.comparisons.append(c)
+    res.notes.append(
+        f"Two-way ANOVA with repeated measures over '{x_name}': each subject ('{subject_col}') belongs to one "
+        f"'{h_name}' group and is measured at every '{x_name}' category ({n_subj} subjects). The repeated factor "
+        f"and the interaction are Greenhouse-Geisser corrected (ε = {eps:.3f}; assuming sphericity: p = "
+        f"{format_p(t['p_sphericity']['a'])} and {format_p(t['p_sphericity']['ab'])}); '{h_name}' is tested "
+        f"against the variation between subjects.")
+    res.notes.append(
+        f"Groups are compared at each '{x_name}' category with the error of that category alone (the groups' "
+        f"pooled variance there, df = {_fmt(dfwc)}), so a scatter that changes over '{x_name}' does not make "
+        f"them too liberal; p-values and {1 - res.alpha:.0%} CIs are Šídák-adjusted "
+        + (f"for the {m} comparison{'s' if m > 1 else ''} at each category (each category is its own family)."
+           if _per_category(res) and len(x_levels) > 1 else f"for all {m} comparisons (one family)."))
+
+
+def _two_way_rm_mixed(res, wide_all, x_levels, hue_levels, x_name, h_name, subject_col, incomplete):
+    """Two-way repeated measures with missing values: REML mixed model (random intercept per subject,
+    Satterthwaite df, type III tests as R's lmerTest) using every available value; the groups are compared at
+    each X with the error of that X alone, from the subjects measured there (as with complete data)."""
+    from . import mixed
+    vals, a_idx, b_idx, subj = [], [], [], []
+    for gi, h in enumerate(hue_levels):
+        w = wide_all[h]
+        for sid, row in w.iterrows():
+            for xi, v in enumerate(row.to_numpy(dtype=float)):
+                if np.isfinite(v):
+                    vals.append(v), a_idx.append(gi), b_idx.append(xi), subj.append(f"{gi}\x00{sid}")
+    n_subj = len(set(subj))
+    error = ""
+    try:
+        fit, tests = mixed.two_way(np.array(vals), np.array(a_idx), np.array(b_idx), np.array(subj),
+                                   len(hue_levels), len(x_levels))
+    except (mixed.MixedError, np.linalg.LinAlgError) as e:
+        error = f"mixed-effects model: {e}"
+    if error:
+        res.omnibus.append(OmnibusTest(None, "Two-way repeated measures (mixed-effects model)", error=error))
+        return
+    for key, name, n_levels in (("ab", f"Interaction ({x_name} × {h_name})", 0),
+                                ("b", f"{x_name} (repeated)", len(x_levels)),
+                                ("a", f"{h_name} (between subjects)", len(hue_levels))):
+        F, q, ddf, p = tests[key]
+        o = OmnibusTest(None, f"Mixed-effects model – {name}", statistic_name="F", statistic=float(F),
+                        df1=float(q), df2=float(ddf), p_value=float(p),
+                        n_groups=n_levels or len(x_levels) * len(hue_levels), n_total=len(vals))
+        o.significance = pval_to_annotation(o.p_value, res.alpha)
+        res.omnibus.append(o)
+    hue_names = [res.label(h) for h in hue_levels]
+    chosen = wanted_pairs(hue_names, res.settings)
+    hue_pairs = ([(hue_levels[i], hue_levels[j]) for i, j in chosen] if chosen is not None
+                 else list(itertools.combinations(hue_levels, 2)))
+    pairs = [(i, x, h1, h2) for i, x in enumerate(x_levels) for h1, h2 in hue_pairs]
+    m = len(hue_pairs) if _per_category(res) else len(pairs)
+    for i, x, h1, h2 in pairs:
+        at_x = {h: wide_all[h].iloc[:, i].dropna().to_numpy(dtype=float) for h in hue_levels}
+        dfx = float(sum(len(v) - 1 for v in at_x.values() if len(v)))
+        a, b = at_x[h1], at_x[h2]
+        c = Comparison(x, h1, h2, test="Šídák's multiple comparisons (two-way RM, mixed-effects model)",
+                       adjustment=f"Šídák (m={m})", n1=len(a), n2=len(b))
+        if len(a) == 0 or len(b) == 0 or dfx < 1:
+            c.error = f"too few subjects measured at this '{x_name}' category: no test"
+        else:
+            msx = sum(((v - v.mean()) ** 2).sum() for v in at_x.values() if len(v)) / dfx
+            diff = float(a.mean() - b.mean())
+            se = math.sqrt(msx * (1 / len(a) + 1 / len(b)))
+            if se > 0:
+                tv = diff / se
+                p_raw = float(2 * stats.t.sf(abs(tv), dfx))
+                tcrit = stats.t.ppf(1 - (-math.expm1(math.log1p(-res.alpha) / m)) / 2, dfx)
+                c.p_value, c.p_unadjusted = _sidak(p_raw, m), p_raw
+                c.statistic_name, c.statistic, c.df = "t", float(tv), dfx
+                c.difference_name, c.difference = "Mean diff", diff
+                c.ci_low, c.ci_high = diff - tcrit * se, diff + tcrit * se
+            else:
+                c.error = f"no variation within the groups at this '{x_name}' category: no test"
+        c.significance = pval_to_annotation(c.p_value, res.alpha)
+        res.comparisons.append(c)
+    k = len(incomplete)
+    res.notes.append(
+        f"Two-way repeated measures over '{x_name}' with missing values: {k} subject{'s' if k != 1 else ''} "
+        f"{'are' if k != 1 else 'is'} not measured at every '{x_name}' category ({', '.join(incomplete[:6])}"
+        f"{' …' if k > 6 else ''}), so a mixed-effects model (REML, random intercept per subject; type III F "
+        f"tests with Satterthwaite df, as R's lmerTest) replaces the RM ANOVA and uses all {len(vals)} values of "
+        f"the {n_subj} subjects. It assumes sphericity (no Greenhouse-Geisser correction is defined for "
+        f"incomplete data); SD between subjects {math.sqrt(fit.s2_subject):.4g}, residual "
+        f"{math.sqrt(fit.s2_residual):.4g}.")
+    res.notes.append(
+        f"Groups are compared at each '{x_name}' category with the error of that category alone, from the "
+        f"subjects measured there, so a scatter that changes over '{x_name}' does not make them too liberal; "
+        f"p-values and {1 - res.alpha:.0%} CIs are Šídák-adjusted "
+        + (f"for the {m} comparison{'s' if m > 1 else ''} at each category (each category is its own family)."
+           if _per_category(res) and len(x_levels) > 1 else f"for all {m} comparisons (one family)."))
 
 
 def _add_design_notes(res, s, n_blocks):
@@ -1088,8 +1952,8 @@ def _add_design_notes(res, s, n_blocks):
         what = "each group with the control" if s.get('comparisons') == COMPARE_CONTROL else "the selected pairs"
         res.notes.append(f"Only {what} are compared after the ANOVA, so the multiple-comparison correction "
                          "covers fewer comparisons than all pairs (more power). The test follows from the "
-                         "ANOVA type: Dunnett (one-way ANOVA vs control), Šídák (pooled variance, Welch, "
-                         "paired or Wilcoxon tests) or Dunn (Kruskal-Wallis). The post-hoc setting is not used.")
+                         "ANOVA type: Dunnett (one-way ANOVA vs control), Šídák (pooled variance, "
+                         "paired or Wilcoxon tests), Dunnett's T3 (Welch's ANOVA) or Dunn (Kruskal-Wallis). The post-hoc setting is not used.")
     elif uses_multi:
         if anova_type in REPEATED_OMNIBUS and posthoc_type not in BLOCKED_POSTHOC | {PAIRED_POSTHOC}:
             res.warnings.append(f"{posthoc_type} treats the groups as independent and ignores the pairing "
@@ -1113,21 +1977,38 @@ def _correct_across_categories(res, n_blocks):
         return
     two_group = [c for c in res.comparisons if c.test in TTEST_LABELS.values() and np.isfinite(c.p_value)]
     has_multi = bool(res.omnibus)
-    if res.settings['grouped_analysis'] == GROUPED_SEPARATE_HOLM and len(two_group) > 1:
+    if res.settings['grouped_analysis'] == GROUPED_SEPARATE_HOLM and has_multi:
+        # 3+ groups: each category's post-hoc p-values are already adjusted within the category; a Šídák
+        # step over the categories (independent data) makes the whole graph one family, as for 2 groups
+        cats = {c.category for c in res.comparisons if np.isfinite(c.p_value)}
+        n_cat = len(cats)
+        if n_cat > 1:
+            for c in res.comparisons:
+                if np.isfinite(c.p_value):
+                    if not np.isfinite(c.p_unadjusted) and c.test in TTEST_LABELS.values():
+                        c.p_unadjusted = c.p_value
+                    c.p_value = _sidak(c.p_value, n_cat)
+                    c.adjustment = (f"{c.adjustment} within the category, then Šídák across {n_cat} categories"
+                                    if c.adjustment not in ("none", "") else f"Šídák across {n_cat} categories")
+                    c.significance = pval_to_annotation(c.p_value, res.alpha)
+        res.notes.append(f"A separate test is run within each of the {n_blocks} categories. The p-values are adjusted "
+                         f"within each category and then across the {n_cat} categories (Šídák), so all comparisons "
+                         "of the graph form one family. Confidence intervals are adjusted within each category only.")
+    elif res.settings['grouped_analysis'] == GROUPED_SEPARATE_HOLM and len(two_group) > 1:
         m = len(two_group)
         for c, p_adj in zip(two_group, _holm_sidak([c.p_value for c in two_group])):
             c.p_unadjusted, c.p_value = c.p_value, float(p_adj)
             c.adjustment = f"Holm-Šídák (m={m})"
             c.significance = pval_to_annotation(c.p_value, res.alpha)
         res.notes.append(f"A separate test is run within each of the {n_blocks} categories. The two-group "
-                         f"p-values are Holm-Šídák adjusted across the {m} categories (one family per graph).")
-        if has_multi:
-            res.notes.append("Categories with more than two groups use post-hoc p-values adjusted within "
-                             "that category only.")
+                         f"p-values are Holm-Šídák adjusted across the {m} categories (one family per graph). The "
+                         f"{ci_label(res.alpha)}s are for each category on its own (Holm-Šídák has no matching "
+                         "simultaneous intervals).")
     elif has_multi:
+        res.family_question = True
         res.notes.append(f"A separate ANOVA + post-hoc test is run within each of the {n_blocks} categories. "
                          "Post-hoc p-values are adjusted for the comparisons within each category, not across "
-                         "categories (the Holm-Šídák option applies to two-group tests only).")
+                         "categories (each category is its own family).")
     else:
         res.notes.append(f"A separate test is run within each of the {n_blocks} categories; p-values are "
                          "not adjusted across categories.")
@@ -1163,10 +2044,11 @@ def calculate_statistics(df, x_col, value_col, hue_col=None, settings=None,
         StatsResult
     """
     s = {**DEFAULT_SETTINGS, **{k: v for k, v in (settings or {}).items() if v not in (None, "")}}
+    s['grouped_analysis'] = LEGACY_OPTIONS.get(s['grouped_analysis'], s['grouped_analysis'])
     if s.get('subject_col') in (NO_SUBJECT, "None"):
         s['subject_col'] = None
     if s['grouped_analysis'] not in GROUPED_OPTIONS:
-        s['grouped_analysis'] = GROUPED_SEPARATE_HOLM
+        s['grouped_analysis'] = GROUPED_SEPARATE_RAW
     try:
         alpha = float(s['alpha_level'])
     except (TypeError, ValueError):
@@ -1205,7 +2087,14 @@ def calculate_statistics(df, x_col, value_col, hue_col=None, settings=None,
 
     if len(hue_levels) > 1:
         res.structure = 'grouped'
-        if s['grouped_analysis'] == GROUPED_TWO_WAY and len(x_levels) > 1:
+        if s['grouped_analysis'] == GROUPED_TWO_WAY_RM and len(x_levels) > 1:
+            if not subject_col:
+                res.omnibus.append(OmnibusTest(None, "Two-way repeated measures ANOVA", error=(
+                    "choose the column that names each subject (animal, donor, culture) as Replicate in "
+                    "Format › Data: its values are measured at every X category.")))
+            else:
+                _two_way_rm_anova(res, data, x_col, hue_col, value_col, subject_col, x_levels, hue_levels)
+        elif s['grouped_analysis'] == GROUPED_TWO_WAY and len(x_levels) > 1:
             _two_way_anova(res, data, x_col, hue_col, value_col, x_levels, hue_levels)
             chosen = [t for t in (s['test_type'], s['anova_type'])
                       if t in PAIRED_TWO_SAMPLE | REPEATED_OMNIBUS or "non-parametric" in t]
@@ -1216,7 +2105,7 @@ def calculate_statistics(df, x_col, value_col, hue_col=None, settings=None,
                                     + " is not used for grouped data. Choose 'Separate tests per category' "
                                     "to use it (repeated-measures two-way ANOVA is not available).")
         else:
-            if s['grouped_analysis'] == GROUPED_TWO_WAY:
+            if s['grouped_analysis'] in (GROUPED_TWO_WAY, GROUPED_TWO_WAY_RM):
                 res.notes.append("Only one category: the groups are compared with the selected t-test / ANOVA "
                                  "instead of a two-way ANOVA.")
             for x in x_levels:
@@ -1232,6 +2121,8 @@ def calculate_statistics(df, x_col, value_col, hue_col=None, settings=None,
 
     if not res.has_results and not res.error:
         res.error = "No statistical test could be performed (need at least two groups with data)."
+    for n in dict.fromkeys(c.note for c in res.comparisons if c.note):
+        res.notes.append(n)
     return res
 
 
@@ -1251,36 +2142,75 @@ def export_statistics(result, path):
 
 
 def one_sample_vs_reference(df, x_col, value_col, control, mu, x_order=None, alpha=0.05, value_label=None,
-                            x_label=None, alternative="two-sided"):
-    """Each condition against a fixed value (e.g. 100% of control), one-sample t-tests, Holm-Šídák
-    corrected across the conditions.  Used after normalising every replicate to its own control,
-    where the control is exactly ``mu`` and has no variance, so it cannot enter an ordinary test."""
-    s = {**DEFAULT_SETTINGS, "alpha_level": alpha, "alternative": alternative}
-    res = StatsResult(x_col=x_col, value_col=value_col, hue_col=None, alpha=alpha, settings=s,
-                      value_label=value_label or str(value_col), x_label=x_label or str(x_col),
-                      structure="ungrouped")
+                            x_label=None, alternative="two-sided", hue_col=None, hue_order=None,
+                            test="One-sample t-test", normalised=True, zeros=ZEROS_WILCOXON):
+    """Each condition (each category, or each category × group) against a fixed value ``mu``: one-sample
+    t-tests or Wilcoxon signed-rank tests, Holm-Šídák corrected across the conditions.
+
+    ``control``: a category left out (it was normalised to exactly ``mu`` per replicate, so it has no
+    variance and cannot be tested); ``normalised`` says so in the report."""
+    s = {**DEFAULT_SETTINGS, "alpha_level": alpha, "alternative": alternative, "comparisons": COMPARE_VALUE}
+    grouped = bool(hue_col) and hue_col in df.columns
+    res = StatsResult(x_col=x_col, value_col=value_col, hue_col=hue_col if grouped else None, alpha=alpha,
+                      settings=s, value_label=value_label or str(value_col), x_label=x_label or str(x_col),
+                      structure="grouped" if grouped else "ungrouped")
     levels = _level_order(df[x_col], x_order)
-    ctrl = next((lv for lv in levels if str(lv) == str(control)), None)
-    for lv in levels:
-        v = _clean(df.loc[df[x_col] == lv, value_col].to_numpy(dtype=float))
-        if len(v):
-            res.descriptives.append(_describe(None, lv, v))
+    groups = _level_order(df[hue_col], hue_order) if grouped else [None]
+    if test == ONE_SAMPLE_AUTO:
+        test = RATIO_ONE_SAMPLE if normalised and mu > 0 else "One-sample t-test"
+    wilcoxon = test.startswith("Wilcoxon")
+    ratio = test == RATIO_ONE_SAMPLE
+    if ratio and not mu > 0:
+        res.error = f"The ratio t-test compares logarithms: the reference value must be above 0 (it is {mu:g})."
+        return res
+    name = (f"Wilcoxon signed-rank test vs {mu:g}" if wilcoxon else
+            f"Ratio t-test vs {mu:g} (log scale)" if ratio else f"One-sample t-test vs {mu:g}")
+    ctrl = next((lv for lv in levels if control is not None and str(lv) == str(control)), control)
+    ref = ctrl if control is not None else f"{mu:g}"       # brackets from the control, or stars above
     tests = []
     for lv in levels:
-        if lv is ctrl or str(lv) == str(control):
-            continue
-        v = _clean(df.loc[df[x_col] == lv, value_col].to_numpy(dtype=float))
-        c = Comparison(None, ctrl if ctrl is not None else control, lv, test=f"One-sample t-test vs {mu:g}",
-                       n1=0, n2=len(v), difference_name="Mean − reference")
-        if len(v) < 2 or np.std(v) == 0:
-            c.error = "needs at least 2 values that are not all identical"
-        else:
-            r = stats.ttest_1samp(v, mu, alternative=alternative)
-            diff, se = float(v.mean() - mu), float(v.std(ddof=1) / math.sqrt(len(v)))
-            tq = stats.t.ppf(1 - alpha / 2, len(v) - 1)
-            c.statistic_name, c.statistic, c.df = "t", float(r.statistic), float(len(v) - 1)
-            c.p_value, c.difference, c.ci_low, c.ci_high = float(r.pvalue), diff, diff - tq * se, diff + tq * se
-        tests.append(c)
+        for g in groups:
+            mask = df[x_col] == lv
+            if grouped:
+                mask &= df[hue_col] == g
+            v = _clean(df.loc[mask, value_col].to_numpy(dtype=float))
+            if not len(v):
+                continue
+            res.descriptives.append(_describe(lv if grouped else None, g if grouped else lv, v))
+            if control is not None and str(lv) == str(control):
+                continue
+            c = Comparison(lv if grouped else None, ref, g if grouped else lv, test=name, n1=0, n2=len(v),
+                           difference_name=("Median − reference" if wilcoxon else
+                                            "Geometric mean / reference" if ratio else "Mean − reference"))
+            if len(v) < 2 or np.std(v) == 0:
+                c.error = "needs at least 2 values that are not all identical"
+            elif ratio and np.any(v <= 0):
+                c.error = "the ratio t-test needs values above 0 (it compares logarithms)"
+            elif ratio:
+                lv_ = np.log(v / mu)
+                r = stats.ttest_1samp(lv_, 0.0, alternative=alternative)
+                ci = r.confidence_interval(1 - alpha)          # one-sided test: one-sided bound, as the p
+                c.statistic_name, c.statistic, c.df = "t", float(r.statistic), float(len(v) - 1)
+                c.p_value = float(r.pvalue)
+                c.difference = float(np.exp(lv_.mean()))
+                c.ci_low, c.ci_high = float(np.exp(ci.low)), float(np.exp(ci.high))
+            elif wilcoxon:
+                d = paired_differences(v, mu)
+                if np.all(d == 0):
+                    c.error = "all values equal the reference"
+                else:
+                    r = wilcoxon_signed_rank(v, mu, alternative=alternative, zeros=zeros)
+                    c.statistic_name, c.statistic = "W", float(r.statistic)
+                    c.p_value, c.difference = float(r.pvalue), float(np.median(v) - mu)
+            else:
+                r = stats.ttest_1samp(v, mu, alternative=alternative)
+                ci = r.confidence_interval(1 - alpha)          # one-sided test: one-sided bound, as the p
+                diff = float(v.mean() - mu)
+                c.statistic_name, c.statistic, c.df = "t", float(r.statistic), float(len(v) - 1)
+                c.p_value, c.difference = float(r.pvalue), diff
+                c.ci_low, c.ci_high = float(ci.low) - mu, float(ci.high) - mu
+                c.effect_size_name, c.effect_size = "Cohen's d", float((v.mean() - mu) / v.std(ddof=1))
+            tests.append(c)
     ok = [c for c in tests if not c.error]
     if ok:
         m = len(ok)
@@ -1290,10 +2220,27 @@ def one_sample_vs_reference(df, x_col, value_col, control, mu, x_order=None, alp
     for c in tests:
         c.significance = pval_to_annotation(c.p_value, alpha)
         res.comparisons.append(c)
-    res.notes.append(f"Every replicate was normalised to its own control, so the control is exactly {mu:g} with "
-                     f"no variance. Each condition is therefore compared with {mu:g} by a one-sample t-test on the "
-                     "replicate values; p-values are Holm-Šídák adjusted across the conditions. The test settings "
-                     "for two or more groups are not used.")
+    how = ("Wilcoxon signed-rank test" if wilcoxon else
+           "ratio t-test (one-sample t-test of log(value / reference) against 0; with values normalised to each "
+           "replicate's own control this is Prism's ratio paired t-test)" if ratio else "one-sample t-test")
+    if normalised and control is not None:
+        res.notes.append(f"Every replicate was normalised to its own control, so the control is exactly {mu:g} with "
+                         f"no variance. Each condition is therefore compared with {mu:g} by a {how} on the "
+                         "replicate values; p-values are Holm-Šídák adjusted across the conditions. The test "
+                         "settings for two or more groups are not used.")
+    else:
+        res.notes.append(f"Each {'category and group' if grouped else 'group'} is compared with the fixed value "
+                         f"{mu:g} by a {how}; p-values are Holm-Šídák adjusted across the "
+                         f"{len(ok)} test{'s' if len(ok) != 1 else ''}.")
+    if len(ok) > 1 and not wilcoxon:
+        res.notes.append(f"The {ci_label(alpha)}s are for each test on its own: Holm-Šídák adjusts the p-values "
+                         "but has no matching simultaneous intervals, so an interval can exclude the reference "
+                         "while the adjusted p is above the threshold. Together the intervals hold less often "
+                         f"than {1 - alpha:.0%}.")
+    if normalised and not ratio and not wilcoxon:
+        res.notes.append("The values are ratios (% of control or fold change): a one-sample t-test on them treats "
+                         "2-fold up (+100 %) and 2-fold down (−50 %) as different sizes. The ratio t-test (log "
+                         "scale) is the usual choice for ratios (Format › Statistics › Test).")
     if not res.comparisons:
-        res.error = "No condition besides the control."
+        res.error = "No condition besides the control." if control is not None else "No values to test."
     return res

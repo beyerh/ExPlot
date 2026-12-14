@@ -171,7 +171,8 @@ heatmap, contingency table, Kaplan–Meier survival and estimation plots.
 - Post-hoc tests: Tukey, Games-Howell, Tamhane's T2, Scheffé, Dunn, Conover, Nemenyi; Dunnett for
   each vs control
 - Comparisons: all pairs, each vs control, or only the pairs you choose
-- Grouped data: separate tests per category with Holm-Šídák correction, or two-way ANOVA with Šídák
+- Grouped data: separate tests per category, each category on its own (default) or corrected across
+  categories (suggested for screens of 5 or more categories), or two-way ANOVA with Šídák
 - **Which test?** asks a few questions about your experiment (independent or paired, which
   comparisons, grouped data, means or ranks), shows what it sees in your data, and sets the tests;
   the statistics guide with every test explained is one click away
@@ -186,8 +187,8 @@ heatmap, contingency table, Kaplan–Meier survival and estimation plots.
   Cramér's V, pairwise tests, goodness of fit to an expected ratio (e.g. 3:1)
 - Survival: Kaplan–Meier curves with censoring, number at risk, median survival, log-rank or
   Gehan-Breslow-Wilcoxon test, hazard ratios
-- Estimation plots: mean or median difference or Hedges' g with bootstrap (BCa) confidence intervals
-  and a permutation test, Cumming or Gardner–Altman layout, paired data
+- Estimation plots: mean or median difference or Hedges' g with confidence intervals (t and noncentral t,
+  BCa bootstrap for medians) and the matching test, Cumming or Gardner–Altman layout, paired data
 - Normality tests (histogram) and correlation matrices (heatmap)
 - A **statistics guide** (Help menu) to help choose a test
 

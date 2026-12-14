@@ -88,6 +88,7 @@ GRAPH = (
     # look
     _s("style", "ExPlot", C, style=True),
     _s("palette", "Viridis", C, style=True),
+    _s("palette_start", 1, N, "int", style=True),
     _s("single_color", "Black", C, style=True),
     _s("colors", {}, D, "dict"),
     _s("bar_style", "Filled", C, style=True),
@@ -122,6 +123,8 @@ GRAPH = (
     _s("violin_inner", "Quartile lines", C, style=True),
     _s("xy_markers", "Circles", C, style=True),
     _s("xy_hollow", False, K, style=True),
+    _s("xy_alpha", 90, N, "percent", style=True),
+    _s("xy_jitter", 0, N, "percent", style=True),
     _s("xy_line", "Solid", C, style=True),
     _s("xy_line_black", False, K, style=True),
     _s("xy_error_style", "Error bars", C, style=True),

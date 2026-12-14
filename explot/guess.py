@@ -19,6 +19,12 @@ TIME_WORDS = re.compile(r"(?i)\b(time|times|day|days|week|weeks|month|months|yea
 EVENT_WORDS = re.compile(r"(?i)\b(event|events|death|dead|died|status|censor|censored|outcome|relapse|"
                          r"failure|alive)\b")
 COUNT_WORDS = re.compile(r"(?i)\b(n|count|counts|number|frequency|freq|total)\b")
+ERROR_WORDS = re.compile(r"(?i)^\s*(sd|s\.d\.|sem|s\.e\.m\.|se|std|stdev|st\.? ?dev\.?|standard (deviation|error)"
+                         r"|error|err)\b")
+N_WORDS = re.compile(r"(?i)^\s*(n|count|replicates|n \(.*\))\s*$")
+CT_WORDS = re.compile(r"(?i)^\s*(ct|cq|c\(t\)|ct mean|cq mean|cт)\s*$")
+TARGET_WORDS = re.compile(r"(?i)\b(target|gene|detector|primer|assay)\b")
+SAMPLE_WORDS = re.compile(r"(?i)\b(sample|sample name|well name)\b")
 
 
 def _numeric(s):
@@ -62,7 +68,28 @@ def guess(df):
     const_text = [c for c in text if levels[c] == 1]
     values = [c for c in numeric if c not in binary and c not in ids]
     out = {"kind": None, "x": None, "y": [], "group": None, "replicate": None, "heat_mode": None, "y2": [],
-           "why": ""}
+           "why": "", "error": None, "tip": "", "design": ""}
+    reps = [c for c in cats if REPLICATE_WORDS.search(str(c))]      # experiments, animals, donors …
+
+    # --- summary values: a mean with its SD or SEM per row (from a paper or another program)
+    errs = [c for c in values if ERROR_WORDS.search(str(c))]
+    if errs and cats:
+        means = [c for c in values if c not in errs and not N_WORDS.search(str(c))]
+        if means:
+            out.update(kind="Bar", x=cats[0], y=means[:1], error=errs[0],
+                       why=f"means with their '{errs[0]}'",
+                       tip="Only summary values: Analyze › t-test or ANOVA from mean, SD and n tests them.")
+            return out
+
+    # --- qPCR: Ct values per sample and target gene
+    ct = next((c for c in values if CT_WORDS.search(str(c))), None)
+    target = next((c for c in cats if TARGET_WORDS.search(str(c))), None)
+    if ct is not None and target is not None:
+        sample = next((c for c in cats if c != target and SAMPLE_WORDS.search(str(c))), None)
+        cond = next((c for c in cats if c not in (target, sample)), None)
+        out.update(kind="Bar", x=target, y=[ct], group=cond, replicate=sample, why=f"Ct values per '{target}'",
+                   tip="Ct values: Analyze › qPCR relative expression (ΔΔCt) turns them into fold changes.")
+        return out
 
     # --- survival: a time column and a 0/1 event column
     if binary and values:
@@ -83,7 +110,9 @@ def guess(df):
         cells = levels[a] * levels[b]
         counts = [c for c in values if (df[c].dropna() >= 0).all() and np.allclose(df[c].dropna(),
                                                                                    np.round(df[c].dropna()))]
-        if counts and n == cells and not df.duplicated([a, b]).any():
+        # a column of experiments or animals means measurements per replicate, not counts
+        if counts and n == cells and not df.duplicated([a, b]).any() and not (reps and not any(
+                COUNT_WORDS.search(str(c)) for c in counts)):
             cnt = next((c for c in counts if COUNT_WORDS.search(str(c))), counts[0])
             out.update(kind="Contingency", x=a, group=b, y=[cnt], why=f"counts of '{b}' per '{a}'")
             return out
@@ -95,6 +124,10 @@ def guess(df):
     if len(values) >= 3 and not cats and not _numeric(df[cols[0]]):
         out.update(kind="Heatmap", heat_mode="Correlation (Pearson)", x=cols[0], y=list(values),
                    why=f"{len(values)} measurement columns")
+        stems = {re.sub(r"[\s_\-.]*\d+$", "", str(c)) for c in values}
+        if n >= 30 and 2 <= len(stems) <= len(values) / 2:       # replicate columns of a few conditions
+            out["tip"] = ("Many rows with replicate columns (genes, proteins): Analyze › Many t-tests and volcano "
+                          "plot tests every row.")
         return out
 
     # --- heatmap of means: two factors with many levels each (a plate, a drug screen)
@@ -113,7 +146,10 @@ def guess(df):
     if ((first in numeric and first not in binary and levels[first] >= 5 and not (first in ids and cats))
             or (not text and len(values) >= 2)) and [c for c in values if c != first]:   # X and some Y
         ys = [c for c in values if c != first]
-        grp = cats[0] if cats else None
+        groups = [c for c in cats if c not in reps]
+        grp = groups[0] if groups else (None if reps else (cats[0] if cats else None))
+        if reps:                            # several animals per curve: their mean ± error, n = animals
+            out["replicate"] = reps[0]
         ys = ys if len(ys) > 1 and not grp else ys[:1]
         out.update(kind="XY", x=first, y=ys, group=grp, why=f"numeric X '{first}'")
         if len(ys) >= 2:                    # very different scales: a second Y axis
@@ -159,9 +195,19 @@ def guess(df):
     rest = [c for c in cats if c != subject]
     x = rest[0] if rest else cats[0]
     group = rest[1] if len(rest) > 1 else None
+    if subject and group:                   # subjects in one factor and measured at every level of the other
+        d = df.dropna(subset=[subject, x, group])
+        per_subject = {c: d.groupby(subject)[c].nunique() for c in (x, group)}
+        for within, between in ((x, group), (group, x)):
+            if (per_subject[between] == 1).all() and (per_subject[within] == levels[within]).all():
+                x, group = within, between
+                out["design"] = "two-way repeated measures"
+                break
     if group and REPLICATE_WORDS.search(str(group)) and not subject:
         subject, group = group, None        # e.g. 'Experiment': replicates, not a comparison group
     ys = values if not group else values[:1]   # several value columns without groups: side by side
     out.update(kind="Scatter dot" if subject else "Bar", x=x, y=ys or numeric[:1], group=group,
-               replicate=subject, why=(f"replicates or subjects in '{subject}'" if subject else "categories"))
+               replicate=subject, why=(f"the same {subject} at every {x}, in groups of {group}"
+                                       if out["design"] else f"replicates or subjects in '{subject}'" if subject
+                                       else "categories"))
     return out

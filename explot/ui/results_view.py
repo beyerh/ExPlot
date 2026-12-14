@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QToolButton, QVBoxLayout, QWidget,
 )
 
+from explot.core.stats import ci_label
+
 VIEWS = ["Summary", "Comparisons", "Descriptives", "Curve fit", "Full report"]
 RAW = Qt.UserRole + 10          # full-precision value of a cell (for sorting and copying)
 BADGE = Qt.UserRole + 11        # cell drawn as a significance badge
@@ -559,7 +561,7 @@ class ResultsView(QWidget):
             self._note(self.notes, n)
         grouped = s.structure == "grouped"
         cols = ([("Category", "text")] if grouped else []) + [
-            ("Comparison", "text"), ("Difference", "num"), ("95% CI", "num"), (p_title(s), "p"), ("", "badge")]
+            ("Comparison", "text"), ("Difference", "num"), (ci_label(s.alpha), "num"), (p_title(s), "p"), ("", "badge")]
         rows = []
         for k, c in enumerate(s.comparisons):
             ci = f"{num(c.ci_low, 3)}, {num(c.ci_high, 3)}" if _finite(c.ci_low) else ""
@@ -693,7 +695,7 @@ class ResultsView(QWidget):
         grouped = s.structure == "grouped"
         cat = [("Category", "text")] if grouped else []
         cols = cat + [("Comparison", "text"), ("Test", "same"), ("n", "text"), ("Statistic", "num"),
-                      ("df", "num"), ("Difference", "num"), ("95% CI", "num"), ("Effect size", "num"),
+                      ("df", "num"), ("Difference", "num"), (ci_label(s.alpha), "num"), ("Effect size", "num"),
                       (p_title(s), "p"), ("p unadjusted", "p"), ("Adjusted by", "same"), ("", "badge"), ("Note", "text")]
         rows = []
         for k, c in enumerate(s.comparisons):

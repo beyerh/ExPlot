@@ -1,8 +1,12 @@
 """Estimation plots: the size of the difference with its confidence interval, next to the data.
 
 Each group is compared with the first (the control, set by the category order).  The effect is the
-mean difference, the median difference or Hedges' g; its confidence interval comes from bootstrap
-resampling (bias-corrected and accelerated, BCa) and the p-value from a permutation test.  Layouts:
+mean difference, the median difference or Hedges' g.  Intervals: the mean difference uses the t
+distribution (Welch, or paired t), Hedges' g of two independent groups the noncentral t distribution;
+both are exact for normal data at any n and come with the matching t-test p.  The median difference
+(and paired Hedges' g) uses bootstrap resampling (bias-corrected and accelerated, BCa) with a
+permutation-test p; bootstrap intervals are too narrow with few values (a 95% BCa interval covers
+about 82-88% at n = 3-6), which the analysis says.  Layouts:
 Cumming (differences in a panel below; any number of groups) and Gardner–Altman (two groups, the
 difference on a second axis to the right, aligned to the control).  Paired data (before / after, the
 same animal or donor in each group) are matched by the Replicate column.
@@ -104,6 +108,64 @@ def bootstrap(effect, a, b, paired=False, n=5000, level=0.95, seed=SEED):
     return obs, lo_hi[0], lo_hi[1], boots, float(p)
 
 
+SMALL_N = 10          # below this many values (pairs) per group bootstrap intervals cover clearly less
+
+
+def _nct_ci(t, df, level):
+    """Confidence interval for the noncentrality of a noncentral t distribution with observed t."""
+    from scipy import optimize
+    out = []
+    for q in ((1 + level) / 2, (1 - level) / 2):
+        def f(nc, q=q):
+            v = sstats.nct.cdf(t, df, nc)          # falls from 1 to 0 as nc grows
+            if not np.isfinite(v):                 # SciPy gives NaN far in the tails
+                v = 1.0 if nc < t else 0.0
+            return v - q
+        lo, hi = t - 4, t + 4
+        while f(lo) < 0:
+            lo -= 4
+        while f(hi) > 0:
+            hi += 4
+        out.append(optimize.brentq(f, lo, hi, xtol=1e-10))
+    return out
+
+
+def estimate(effect, a, b, paired=False, n=5000, level=0.95, seed=SEED):
+    """(effect, low, high, distribution for the violin, p, method).
+
+    Mean difference: Welch t interval and Welch t-test p (paired: paired t). Hedges' g of independent groups:
+    noncentral t interval (Hedges & Olkin 1985; Steiger & Fouladi 1997) and Student's t-test p. Both are exact
+    for normal data at any n, where bootstrap intervals are too narrow. Median difference and paired Hedges' g:
+    BCa bootstrap interval and permutation p."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    rng = np.random.default_rng(seed)
+    if effect == "Mean difference":
+        r = sstats.ttest_rel(b, a) if paired else sstats.ttest_ind(b, a, equal_var=False)
+        ci = r.confidence_interval(level)
+        eff = statistic(effect, a, b)
+        se = (ci.high - ci.low) / 2 / sstats.t.ppf((1 + level) / 2, r.df) if np.isfinite(ci.high) else np.nan
+        if np.isfinite(se) and se > 0:       # the curve shows the central 98 % (t tails are long at small n)
+            tt = rng.standard_t(r.df, n)
+            dist = eff + se * tt[np.abs(tt) <= sstats.t.ppf(0.99, r.df)]
+        else:
+            dist = np.array([])
+        return eff, float(ci.low), float(ci.high), dist, float(r.pvalue), "paired t" if paired else "Welch t"
+    if effect == "Hedges' g" and not paired:
+        na, nb = len(a), len(b)
+        g = statistic(effect, a, b)
+        r = sstats.ttest_ind(b, a)
+        df = na + nb - 2
+        if not np.isfinite(g) or not np.isfinite(r.statistic):
+            return g, np.nan, np.nan, np.array([]), np.nan, "noncentral t"
+        k = (1 - 3 / (4 * (na + nb) - 9)) * np.sqrt(1 / na + 1 / nb)       # g = k · t
+        lo, hi = _nct_ci(float(r.statistic), df, level)
+        dist = sstats.nct.rvs(df, float(r.statistic), size=n, random_state=rng)
+        dist = k * dist[(dist >= np.quantile(dist, 0.01)) & (dist <= np.quantile(dist, 0.99))]
+        return g, float(k * lo), float(k * hi), dist, float(r.pvalue), "noncentral t"
+    eff, lo, hi, boots, p = bootstrap(effect, a, b, paired, n, level, seed)
+    return eff, lo, hi, boots, p, "BCa"
+
+
 # ----------------------------------------------------------------------------
 # Graph
 # ----------------------------------------------------------------------------
@@ -152,8 +214,14 @@ def draw(ax, df, spec):
             a, b = vals[ctrl], vals[g]
         if len(a) < 2 or len(b) < 2:
             raise ValueError(f"'{ctrl}' and '{g}' need at least two values each.")
-        eff, lo, hi, boots, p = bootstrap(spec.est_effect, a, b, bool(pair), n_boot, level)
-        results.append(dict(group=g, a=a, b=b, effect=eff, lo=lo, hi=hi, boots=boots, p=p))
+        eff, lo, hi, boots, p, how = estimate(spec.est_effect, a, b, bool(pair), n_boot, level)
+        results.append(dict(group=g, a=a, b=b, effect=eff, lo=lo, hi=hi, boots=boots, p=p, how=how))
+    how = results[0]["how"]
+    boot = how == "BCa"
+    if boot and min(min(len(r["a"]), len(r["b"])) for r in results) < SMALL_N:
+        notes.append(f"With fewer than {SMALL_N} values {'(pairs) ' if pair else ''}per group, bootstrap "
+                     f"intervals are too narrow: a {spec.est_level:g}% BCa interval then covers only about 82–88% "
+                     "(3–6 values). Read them as rough; the mean difference uses exact t intervals.")
 
     # ---- observed values
     rng = np.random.default_rng(SEED)
@@ -210,20 +278,30 @@ def draw(ax, df, spec):
     lines += table(["Group", "n", "Mean", "SD", "Median"], desc) + [""]
     rows = [[f"{r['group']} − {ctrl}", f"{r['effect']:.4g}", f"{r['lo']:.4g} to {r['hi']:.4g}",
              _p(r["p"])] + ([len(r["a"])] if pair else []) for r in results]
-    lines += table(["Comparison", label, f"{spec.est_level:g}% CI (BCa)", "Permutation p"] +
+    ptitle = "Permutation p" if boot else f"p ({'paired' if pair else ('Welch' if how == 'Welch t' else 'Student')} t-test)"
+    lines += table(["Comparison", label, f"{spec.est_level:g}% CI ({how})", ptitle] +
                    (["Pairs"] if pair else []), rows)
-    lines += ["", f"Intervals: {n_boot} bootstrap resamples, bias-corrected and accelerated (BCa). p: two-sided",
-              f"permutation test ({n_boot} {'sign flips of the pairs' if pair else 'label shuffles'}). The interval "
-              "says how large the", "difference plausibly is; an interval that excludes 0 roughly agrees with p < "
-              f"{1 - level:.2g}. Random seed fixed, so results are reproducible."]
+    if boot:
+        lines += ["", f"Intervals: {n_boot} bootstrap resamples, bias-corrected and accelerated (BCa). p: two-sided",
+                  f"permutation test ({n_boot} {'sign flips of the pairs' if pair else 'label shuffles'}). The interval "
+                  "says how large the", "difference plausibly is; an interval that excludes 0 roughly agrees with p < "
+                  f"{1 - level:.2g}. Random seed fixed, so results are reproducible."]
+    elif how == "noncentral t":
+        lines += ["", "Interval: noncentral t distribution (exact for normal data); p: Student's t-test. The interval "
+                  f"excludes 0 exactly when p < {1 - level:.2g}."]
+    else:
+        lines += ["", f"Interval: {how} distribution (exact for normal data); p: the matching two-sided t-test. The "
+                  f"interval excludes 0 exactly when p < {1 - level:.2g}. The shaded curve is the t distribution."]
     lines += [f"Note: {n}" for n in notes]
 
     from ..summary import Report, Summary, Table
     ci = f"{spec.est_level:g}% CI"
+    chips = ([(f"{ci}: BCa bootstrap ({n_boot})", "Bias-corrected and accelerated bootstrap interval"),
+              (f"p: permutation test ({n_boot})", "Two-sided; " + ("sign flips of the pairs" if pair
+                                                                   else "label shuffles"))] if boot else
+             [(f"{ci}: {how}", "Exact for normal data at any sample size"), (ptitle, "Two-sided")])
     sm = Summary(kicker=f"Estimation · {label} vs '{ctrl}'" + (f" · paired by '{pair}'" if pair else ""),
-                 chips=[(f"{ci}: BCa bootstrap ({n_boot})", "Bias-corrected and accelerated bootstrap interval"),
-                        (f"p: permutation test ({n_boot})", "Two-sided; " + ("sign flips of the pairs" if pair
-                                                                             else "label shuffles"))])
+                 chips=chips)
     if len(results) == 1:
         r0 = results[0]
         excl = np.isfinite(r0["lo"]) and (r0["lo"] > 0 or r0["hi"] < 0)
@@ -234,7 +312,7 @@ def draw(ax, df, spec):
         n_ex = sum(1 for r_ in results if np.isfinite(r_["lo"]) and (r_["lo"] > 0 or r_["hi"] < 0))
         sm.title = f"{n_ex} of {len(results)} intervals exclude 0"
     sm.tables.append(Table(f"{label} vs '{ctrl}'", [("Comparison", "text"), (label, "num"), (ci, "text"),
-                                                    ("Permutation p", "p")] + ([("Pairs", "num")] if pair else []),
+                                                    (ptitle, "p")] + ([("Pairs", "num")] if pair else []),
                            [[f"{r_['group']} − {ctrl}", r_["effect"], f"{r_['lo']:.4g} to {r_['hi']:.4g}", r_["p"]]
                             + ([len(r_["a"])] if pair else []) for r_ in results]))
     sm.tables.append(Table("Descriptives", [("Group", "text"), ("n", "num"), ("Mean", "num"), ("SD", "num"),
@@ -242,9 +320,10 @@ def draw(ax, df, spec):
                            [[str(g), len(vals[g]), float(np.mean(vals[g])),
                              float(np.std(vals[g], ddof=1)) if len(vals[g]) > 1 else None, float(np.median(vals[g]))]
                             for g in order]))
-    sm.notes.append(("The interval says how large the difference plausibly is; an interval that excludes 0 roughly "
-                     f"agrees with p < {1 - level:.2g}. Random seed fixed, so results are reproducible.", "info"))
-    sm.notes += [(n, "info") for n in notes]
+    sm.notes.append(("The interval says how large the difference plausibly is; an interval that excludes 0 "
+                     + (f"roughly agrees with p < {1 - level:.2g}. Random seed fixed, so results are reproducible."
+                        if boot else f"agrees with p < {1 - level:.2g}."), "info"))
+    sm.notes += [(n, "warning" if "too narrow" in n else "info") for n in notes]
     return [str(g) for g in order], Report("\n".join(lines) + "\n", sm)
 
 

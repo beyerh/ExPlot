@@ -1,21 +1,13 @@
 """Ready-to-paste methods text for the current graph, and the software versions to cite."""
 
-import platform
-
 
 def versions():
-    from . import __version__
-    out = {"ExPlot": __version__}
-    for name, mod in (("Python", None), ("NumPy", "numpy"), ("SciPy", "scipy"), ("pandas", "pandas"),
-                      ("matplotlib", "matplotlib"), ("seaborn", "seaborn"), ("statsmodels", "statsmodels"),
-                      ("scikit-posthocs", "scikit_posthocs")):
-        if mod is None:
-            out[name] = platform.python_version()
-            continue
-        try:
-            out[name] = __import__(mod).__version__
-        except Exception:
-            pass
+    """ExPlot, Python, the statistics packages, and the graphics packages."""
+    from .provenance import package_version, versions as stats_versions
+    out = stats_versions()
+    for name in ("matplotlib", "seaborn"):
+        if package_version(name):
+            out[name] = package_version(name)
     return out
 
 
@@ -92,13 +84,27 @@ def methods(spec, result):
     elif kind == "Survival":
         s.append("Survival was estimated with the Kaplan–Meier method and curves were compared with the "
                  + ("Gehan-Breslow-Wilcoxon test" if "Gehan" in spec.surv_test else "log-rank (Mantel-Cox) test")
-                 + "; hazard ratios by the Mantel–Haenszel method.")
+                 + "; hazard ratios from a Cox proportional-hazards model (Efron ties).")
     elif kind == "Estimation":
-        s.append(f"Effect sizes ({spec.est_effect.lower()} vs the first group) are shown with "
-                 f"{spec.est_level:g}% bias-corrected and accelerated bootstrap confidence intervals "
-                 f"({spec.est_resamples} resamples); P values from a permutation test (Ho et al. 2019).")
+        if spec.est_effect == "Mean difference":
+            s.append(f"Mean differences vs the first group are shown with {spec.est_level:g}% confidence "
+                     "intervals from the t distribution (" + ("paired t" if spec.est_paired else "Welch") +
+                     ") and P values from the matching t-test (estimation plot, Ho et al. 2019).")
+        elif spec.est_effect == "Hedges' g" and not spec.est_paired:
+            s.append(f"Hedges' g vs the first group is shown with {spec.est_level:g}% confidence intervals from "
+                     "the noncentral t distribution and P values from Student's t-test (estimation plot, Ho et al. "
+                     "2019).")
+        else:
+            s.append(f"Effect sizes ({spec.est_effect.lower()} vs the first group) are shown with "
+                     f"{spec.est_level:g}% bias-corrected and accelerated bootstrap confidence intervals "
+                     f"({spec.est_resamples} resamples); P values from a permutation test (Ho et al. 2019).")
     elif kind == "Histogram" and first:
         s.append("Normality was assessed with the Shapiro-Wilk test.")
+    if stres is not None and not stres.error:
+        from .provenance import methods_sentence
+        how = methods_sentence(stres)
+        if how:
+            s.append(how)
     s.append(citation())
     return " ".join(s)
 

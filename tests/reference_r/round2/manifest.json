@@ -1,0 +1,368 @@
+[
+ {
+  "id": "ow00",
+  "kind": "oneway",
+  "k": 2
+ },
+ {
+  "id": "ow01",
+  "kind": "oneway",
+  "k": 2
+ },
+ {
+  "id": "ow02",
+  "kind": "oneway",
+  "k": 2
+ },
+ {
+  "id": "ow03",
+  "kind": "oneway",
+  "k": 2
+ },
+ {
+  "id": "ow04",
+  "kind": "oneway",
+  "k": 2
+ },
+ {
+  "id": "ow05",
+  "kind": "oneway",
+  "k": 2
+ },
+ {
+  "id": "ow06",
+  "kind": "oneway",
+  "k": 2
+ },
+ {
+  "id": "ow07",
+  "kind": "oneway",
+  "k": 2
+ },
+ {
+  "id": "ow08",
+  "kind": "oneway",
+  "k": 3
+ },
+ {
+  "id": "ow09",
+  "kind": "oneway",
+  "k": 3
+ },
+ {
+  "id": "ow10",
+  "kind": "oneway",
+  "k": 4
+ },
+ {
+  "id": "ow11",
+  "kind": "oneway",
+  "k": 4
+ },
+ {
+  "id": "ow12",
+  "kind": "oneway",
+  "k": 5
+ },
+ {
+  "id": "ow13",
+  "kind": "oneway",
+  "k": 5
+ },
+ {
+  "id": "ow14",
+  "kind": "oneway",
+  "k": 6
+ },
+ {
+  "id": "ow15",
+  "kind": "oneway",
+  "k": 6
+ },
+ {
+  "id": "ow16",
+  "kind": "oneway",
+  "k": 3
+ },
+ {
+  "id": "ow17",
+  "kind": "oneway",
+  "k": 4
+ },
+ {
+  "id": "ow18",
+  "kind": "oneway",
+  "k": 3
+ },
+ {
+  "id": "rm00",
+  "kind": "paired",
+  "k": 2
+ },
+ {
+  "id": "rm01",
+  "kind": "paired",
+  "k": 2
+ },
+ {
+  "id": "rm02",
+  "kind": "paired",
+  "k": 2
+ },
+ {
+  "id": "rm03",
+  "kind": "paired",
+  "k": 2
+ },
+ {
+  "id": "rm04",
+  "kind": "paired",
+  "k": 3
+ },
+ {
+  "id": "rm05",
+  "kind": "paired",
+  "k": 3
+ },
+ {
+  "id": "rm06",
+  "kind": "paired",
+  "k": 4
+ },
+ {
+  "id": "rm07",
+  "kind": "paired",
+  "k": 4
+ },
+ {
+  "id": "rm08",
+  "kind": "paired",
+  "k": 5
+ },
+ {
+  "id": "rm09",
+  "kind": "paired",
+  "k": 5
+ },
+ {
+  "id": "rm10",
+  "kind": "paired",
+  "k": 3
+ },
+ {
+  "id": "tw00",
+  "kind": "twoway",
+  "a": 2,
+  "b": 2
+ },
+ {
+  "id": "tw01",
+  "kind": "twoway",
+  "a": 3,
+  "b": 2
+ },
+ {
+  "id": "tw02",
+  "kind": "twoway",
+  "a": 4,
+  "b": 3
+ },
+ {
+  "id": "tw03",
+  "kind": "twoway",
+  "a": 2,
+  "b": 4
+ },
+ {
+  "id": "tw04",
+  "kind": "twoway",
+  "a": 5,
+  "b": 2
+ },
+ {
+  "id": "tw05",
+  "kind": "twoway",
+  "a": 3,
+  "b": 3
+ },
+ {
+  "id": "tw06",
+  "kind": "twoway",
+  "a": 2,
+  "b": 3
+ },
+ {
+  "id": "sp00",
+  "kind": "split",
+  "groups": 2,
+  "w": 3
+ },
+ {
+  "id": "sp01",
+  "kind": "split",
+  "groups": 3,
+  "w": 4
+ },
+ {
+  "id": "sp02",
+  "kind": "split",
+  "groups": 2,
+  "w": 5
+ },
+ {
+  "id": "sp03",
+  "kind": "split",
+  "groups": 2,
+  "w": 3
+ },
+ {
+  "id": "sp04",
+  "kind": "split",
+  "groups": 3,
+  "w": 2
+ },
+ {
+  "id": "os00",
+  "kind": "onesample",
+  "mu": 100,
+  "test": "One-sample t-test"
+ },
+ {
+  "id": "os01",
+  "kind": "onesample",
+  "mu": 100,
+  "test": "One-sample t-test"
+ },
+ {
+  "id": "os02",
+  "kind": "onesample",
+  "mu": 100,
+  "test": "Ratio t-test (log scale, for fold changes)"
+ },
+ {
+  "id": "os03",
+  "kind": "onesample",
+  "mu": 1,
+  "test": "Ratio t-test (log scale, for fold changes)"
+ },
+ {
+  "id": "os04",
+  "kind": "onesample",
+  "mu": 100,
+  "test": "Wilcoxon signed-rank test (non-parametric)"
+ },
+ {
+  "id": "os05",
+  "kind": "onesample",
+  "mu": 100,
+  "test": "Wilcoxon signed-rank test (non-parametric)"
+ },
+ {
+  "id": "os06",
+  "kind": "onesample",
+  "mu": 0,
+  "test": "One-sample t-test"
+ },
+ {
+  "id": "ct00",
+  "kind": "table"
+ },
+ {
+  "id": "ct01",
+  "kind": "table"
+ },
+ {
+  "id": "ct02",
+  "kind": "table"
+ },
+ {
+  "id": "ct03",
+  "kind": "table"
+ },
+ {
+  "id": "ct04",
+  "kind": "table"
+ },
+ {
+  "id": "ct05",
+  "kind": "table"
+ },
+ {
+  "id": "ct06",
+  "kind": "table"
+ },
+ {
+  "id": "sv00",
+  "kind": "survival",
+  "k": 2
+ },
+ {
+  "id": "sv01",
+  "kind": "survival",
+  "k": 3
+ },
+ {
+  "id": "sv02",
+  "kind": "survival",
+  "k": 2
+ },
+ {
+  "id": "sv03",
+  "kind": "survival",
+  "k": 2
+ },
+ {
+  "id": "co00",
+  "kind": "cor"
+ },
+ {
+  "id": "co01",
+  "kind": "cor"
+ },
+ {
+  "id": "co02",
+  "kind": "cor"
+ },
+ {
+  "id": "co03",
+  "kind": "cor"
+ },
+ {
+  "id": "gr00",
+  "kind": "grubbs"
+ },
+ {
+  "id": "gr01",
+  "kind": "grubbs"
+ },
+ {
+  "id": "gr02",
+  "kind": "grubbs"
+ },
+ {
+  "id": "gr03",
+  "kind": "grubbs"
+ },
+ {
+  "id": "fi00",
+  "kind": "fit"
+ },
+ {
+  "id": "fi01",
+  "kind": "fit"
+ },
+ {
+  "id": "fi02",
+  "kind": "fit"
+ },
+ {
+  "id": "mt00",
+  "kind": "multi",
+  "n": 3
+ },
+ {
+  "id": "mt01",
+  "kind": "multi",
+  "n": 4
+ }
+]

@@ -247,6 +247,51 @@ def test_base10_decay_recovers_parameters():
     assert abs(res.popt[0] - 2.0) < 0.3 and abs(res.popt[1] - 50.0) < 0.5
 
 
+def test_limits_weighting_comparison_and_residuals():
+    import math as _m
+    import numpy as _np
+    from explot import curvefit as cf, models as M
+    lib, _ = M.load_all()
+    c = _np.repeat(10 ** _np.linspace(-9, -4, 11), 3)
+    rng = _np.random.default_rng(0)
+    y = (2 + 98 / (1 + (6e-7 / c) ** 1.0)) * (1 + rng.normal(0, 0.08, len(c)))
+    m4 = lib["Four-Parameter Logistic"]
+    plain = cf.fit_datasets([(None, c, y)], "Four-Parameter Logistic", m4, cf.FitOptions(model="x"))
+    weighted = cf.fit_datasets([(None, c, y)], "Four-Parameter Logistic", m4,
+                               cf.FitOptions(model="x", weighting=cf.WEIGHTINGS[1]))
+    pw = dict(zip(weighted.groups[0].result.param_names, weighted.groups[0].result.popt))
+    pp = dict(zip(plain.groups[0].result.param_names, plain.groups[0].result.popt))
+    assert abs(pw["A"] - 2) < abs(pp["A"] - 2)              # relative scatter: weighting finds the bottom
+    assert abs(pw["B"] - 1) < 0.1 and abs(_m.log10(pw["C"] / 6e-7)) < 0.1
+    limited = cf.fit_datasets([(None, c, y)], "Four-Parameter Logistic", m4,
+                              cf.FitOptions(model="x", params={"A": {"min": 5.0}}))
+    r = limited.groups[0].result
+    assert abs(r.popt[0] - 5.0) < 1e-6 and any("limit" in n for n in r.notes)
+    cmpd = cf.fit_datasets([(None, c, y)], "Four-Parameter Logistic", m4,
+                           cf.FitOptions(model="x", compare="Five-Parameter Logistic"))
+    row = cmpd.comparison[0]
+    assert row["simple"] == "Four-Parameter Logistic" and 0 <= row["p"] <= 1 and 0.5 <= row["aic_prob"] <= 1
+    assert "Which model fits better" in cmpd.text()
+    # runs test: exact probabilities (Swed & Eisenhart): 4 +, 4 -, 2 runs -> 2 / C(8, 4)
+    p, runs = cf.runs_test([1, 1, 1, 1, -1, -1, -1, -1])
+    assert runs == 2 and abs(p - 2 / 70) < 1e-12
+    p_all, _ = cf.runs_test([1, -1] * 4)
+    assert abs(p_all - 1.0) < 1e-12
+    res = cf.residuals_frame(plain)
+    assert len(res) == len(c) and _np.allclose(res["Y"] - res["Curve"], res["Residual"])
+
+
+
+def test_positive_parameters_get_log_scale_ci():
+    """EC50, Km, KD …: the CI is computed on the log scale, so it is asymmetric and stays above 0."""
+    import numpy as np
+    from explot.core.fitting import FitResult
+    r = FitResult(["bottom", "top", "EC50", "hillSlope"], np.array([0.0, 100.0, 2.0, 1.0]),
+                  np.diag([1.0, 1.0, 1.5 ** 2, 0.04]), [False] * 4, 12, 8, 10.0, 0.99, True)
+    lo, hi = r.param_ci()
+    assert 0 < lo[2] < 2.0 < hi[2] and np.isclose(lo[2] * hi[2], 4.0)
+    assert np.isclose(hi[0] + lo[0], 0.0)                      # others stay symmetric
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

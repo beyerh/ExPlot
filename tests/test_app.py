@@ -52,9 +52,10 @@ def test_dunn_vs_control_is_bonferroni_over_k_minus_1():
 def test_grouped_vs_control_only_control_pairs():
     df = pd.DataFrame({"cat": np.tile(np.repeat(["X", "Y"], 6), 3), "grp": np.repeat(["C", "T1", "T2"], 12),
                        "v": rng.normal(5, 1, 36)})
+    df["subj"] = [f"{g}{i % 6}" for i, g in enumerate(df["grp"])]   # each subject measured at X and Y
     for mode in st.GROUPED_OPTIONS:
         r = st.calculate_statistics(df, "cat", "v", "grp", settings={
-            "grouped_analysis": mode, "comparisons": st.COMPARE_CONTROL, "control": "C"})
+            "grouped_analysis": mode, "comparisons": st.COMPARE_CONTROL, "control": "C", "subject_col": "subj"})
         assert {(c.group1, c.group2) for c in r.comparisons} == {("C", "T1"), ("C", "T2")}, mode
 
 
@@ -131,12 +132,12 @@ def test_every_graph_type_renders_sample_sheets():
     from explot.plotting import PLOT_KINDS, PlotSpec, render
     path = os.path.join(os.path.dirname(__file__), "..", "sample_data", "example_data.xlsx")
     book = pd.read_excel(path, sheet_name=None)
-    cases = {"Three_Groups_Multiple_Cat": ("Category", ["Value"], "Group"),
-             "Multiple_Y_Columns": ("Category", ["Measurement1", "Measurement2", "Measurement3"], ""),
-             "DoseResponseGrouped": ("Dose (uM)", ["Response"], "Condition"),
-             "DualAxis_Grouped": ("Dose (uM)", ["Response"], "Cell Line"),
-             "Histogram_Grouped": ("Category", ["Value"], "Group"),
-             "Heatmap_DrugScreen": ("Category", ["Value"], "Group")}
+    cases = {"Three groups × categories": ("Category", ["Value"], "Group"),
+             "Several measurements": ("Category", ["Measurement1", "Measurement2", "Measurement3"], ""),
+             "Dose response": ("Dose (uM)", ["Response"], "Condition"),
+             "Two Y axes, cell lines": ("Dose (uM)", ["Response"], "Cell Line"),
+             "Histogram by group": ("Category", ["Value"], "Group"),
+             "Drug screen": ("Category", ["Value"], "Group")}
     ok = 0
     for sheet, (x, y, g) in cases.items():
         for kind in PLOT_KINDS:
@@ -233,8 +234,12 @@ def test_superplot_normalised_per_replicate_uses_one_sample_tests():
     c = render(df, spec, Figure()).stats.comparisons[0]
     means = df.groupby(["r", "c"])["v"].mean().unstack()
     pct = 100 * means["Drug"] / means["Ctrl"]
-    assert c.test.startswith("One-sample") and c.n2 == 4
-    assert np.isclose(c.p_value, stats.ttest_1samp(pct, 100).pvalue)
+    assert c.test.startswith("Ratio t-test") and c.n2 == 4          # automatic: ratios on the log scale
+    assert np.isclose(c.p_value, stats.ttest_1samp(np.log(pct / 100), 0).pvalue)
+    assert np.isclose(c.difference, np.exp(np.log(pct / 100).mean()))     # geometric mean ratio
+    spec.stats_settings = {"one_sample_test": "One-sample t-test"}
+    c = render(df, spec, Figure()).stats.comparisons[0]
+    assert c.test.startswith("One-sample") and np.isclose(c.p_value, stats.ttest_1samp(pct, 100).pvalue)
 
 
 def test_layout_keeps_plot_areas_and_aligns_them():
@@ -625,6 +630,74 @@ def test_figure_shares_axis_ranges_labels_and_colours():
     assert L.plan(book, lay)[1] == {}
 
 
+def test_xy_all_points_opacity_and_spread():
+    from matplotlib.figure import Figure
+    from explot.plotting import PlotSpec, render
+    doses = np.repeat([0.1, 1.0, 10.0, 100.0], 4)
+    df = pd.DataFrame({"x": doses, "y": rng.normal(1, 0.1, len(doses))})
+
+    def offsets(**kw):
+        fig = Figure()
+        render(df, PlotSpec(kind="XY", x="x", y=["y"], xy_display="All points", **kw), fig)
+        pts = [c for c in fig.axes[0].collections if len(c.get_offsets()) == len(df)][0]
+        return pts.get_offsets()[:, 0], pts.get_alpha()
+
+    xs, alpha = offsets()
+    assert np.allclose(xs, doses) and alpha == 0.9                   # defaults: as before
+    xs, alpha = offsets(xy_jitter=0.3, xy_alpha=0.5)
+    assert alpha == 0.5 and not np.allclose(xs, doses)
+    assert np.all(np.abs(xs - doses) <= 0.15 * 0.9 + 1e-12)          # within 15 % of the smallest gap
+    assert np.array_equal(xs, offsets(xy_jitter=0.3)[0])            # the same on every redraw
+    xs, _ = offsets(xy_jitter=0.3, log_x=True)                      # log axis: a factor, 15 % of a decade
+    assert np.all(np.abs(np.log10(xs / doses)) <= 0.15 + 1e-12) and not np.allclose(xs, doses)
+
+
+def test_xy_and_histogram_groups_can_be_hidden_renamed_and_ordered():
+    from matplotlib.figure import Figure
+    from explot.plotting import PlotSpec, render
+    df = pd.DataFrame({"x": np.tile([1.0, 2, 3], 3), "y": rng.normal(5, 1, 9), "g": np.repeat(["a", "b", "c"], 3)})
+    cats = {"group": {"order": ["c", "a", "b"], "hidden": ["b"], "rename": {"a": "Alpha"}}}
+    for kind in ("XY", "XY two Y axes", "Histogram"):
+        fig = Figure()
+        res = render(df, PlotSpec(kind=kind, x="x", y=["y"], group="g",
+                                  categories=cats), fig)
+        assert [str(g) for g in res.groups] == ["c", "Alpha"], (kind, res.groups)
+    try:
+        render(df, PlotSpec(kind="XY", x="x", y=["y"], group="g",
+                            categories={"group": {"hidden": ["a", "b", "c"]}}), Figure())
+        raise AssertionError("all groups hidden: no error")
+    except ValueError as e:
+        assert "All groups are hidden" in str(e)
+
+
+def test_points_stay_put_between_redraws():
+    from matplotlib.figure import Figure
+    from explot.plotting import PlotSpec, render
+    df = pd.DataFrame({"c": np.repeat(["A", "B"], 8), "v": rng.normal(0, 1, 16)})
+
+    def points(kind):
+        fig = Figure()
+        render(df, PlotSpec(kind=kind, x="c", y=["v"]), fig)
+        return np.concatenate([c.get_offsets() for c in fig.axes[0].collections if len(c.get_offsets())])
+
+    for kind in ("Bar", "Violin", "Scatter dot"):
+        np.random.random(3)                          # whatever else used the generator in between
+        assert np.array_equal(points(kind), points(kind)), kind
+
+
+def test_hidden_groups_keep_colours_and_palette_start():
+    from explot import palettes
+    from explot.plotting import PlotSpec, group_colors
+    pal = palettes.palette("Viridis")
+    cats = {"group": {"order": ["a", "b", "c"], "hidden": ["b"], "rename": {"c": "C"}}}
+    assert group_colors(PlotSpec(categories=cats), ["a", "C"]) == [pal[0], pal[2]]
+    assert group_colors(PlotSpec(), ["a", "b"]) == [pal[0], pal[1]]
+    assert group_colors(PlotSpec(palette_start=3), ["a", "b"]) == [pal[2], pal[3]]
+    n = len(pal)
+    assert group_colors(PlotSpec(palette_start=n), ["a", "b"]) == [pal[n - 1], pal[0]]     # wraps round
+    assert group_colors(PlotSpec(colors={"b": "#123456"}, palette_start=2), ["a", "b"]) == [pal[1], "#123456"]
+
+
 def test_bar_gap_ticks_and_category_bands():
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     df = pd.DataFrame({"x": np.repeat(list("abcdefgh"), 6), "g": np.tile(list("uvw"), 16),
@@ -663,7 +736,7 @@ def test_project_several_graphs_and_newer_version():
         p = os.path.join(d, "t.explot")
         project.save(p, book, state)
         _, s2, _ = project.load(p)
-        assert s2 == state
+        assert s2 == {**state, "excluded": {}}          # opening adds what newer versions keep
         with zipfile.ZipFile(p) as z:
             m = json.loads(z.read("project.json"))
         assert m["version"] == project.VERSION == 2 and m["app_version"]
@@ -690,6 +763,19 @@ def test_dragged_legend_position():
     render(df, PlotSpec(kind="Bar", x="x", y=["y"], group="g", legend="Where dragged"), fig)
     assert fig.axes[0].get_legend() is not None
 
+
+
+def test_auto_label_angle_uses_the_real_label_widths():
+    """Wide capitals (GAPDH, ACTB ...) turn vertical; short labels stay horizontal."""
+    from matplotlib.figure import Figure
+    from explot.plotting import PlotSpec, render
+    rot = {}
+    for labels in (["GAPDH", "ACTB", "IL6", "TNF"], ["A", "B", "C"]):
+        df = pd.DataFrame({"t": np.repeat(labels, 3), "v": np.arange(3 * len(labels), dtype=float)})
+        fig = Figure()
+        render(df, PlotSpec(kind="Bar", x="t", y=["v"], width=1.5, height=1.5), fig)
+        rot[labels[0]] = fig.axes[0].get_xticklabels()[0].get_rotation()
+    assert rot == {"GAPDH": 90.0, "A": 0.0}, rot
 
 
 if __name__ == "__main__":

@@ -73,7 +73,7 @@ def letter(i, style):
 
 
 def group_id(i, panel, style="A"):
-    """Name of panel i's group in an SVG export, e.g. 'Panel_A_SEAP_TwoGroups' (a valid XML id)."""
+    """Name of panel i's group in an SVG export, e.g. 'Panel_A_Reporter_assay' (a valid XML id)."""
     import re
     lab = re.sub(r"[^A-Za-z0-9]", "", letter(i, style)) or str(i + 1)
     what = "empty" if panel.get("blank") else str(panel.get("sheet", ""))

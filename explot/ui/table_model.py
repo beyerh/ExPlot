@@ -41,19 +41,27 @@ def _settle(df, cols):
 
 
 class DataFrameModel(QAbstractTableModel):
+    """``excluded``: cells (row, column name) whose values stay in the table but are left out of graphs,
+    statistics and fits (shown grey and italic; Prism calls them excluded values).  Row and column
+    changes move them along; a value typed into an excluded cell is included again."""
     edited = Signal(str)            # what changed (for the status bar); the frame is self.frame()
 
     def __init__(self, df=None, parent=None):
         super().__init__(parent)
         self._df = df if df is not None else pd.DataFrame()
+        self.excluded = frozenset()
         self.undo_stack, self.redo_stack = [], []
         self.pending_rename = None
 
-    def set_frame(self, df):
+    def set_frame(self, df, excluded=()):
         self.beginResetModel()
         self._df = df if df is not None else pd.DataFrame()
+        self.excluded = frozenset((int(r), str(c)) for r, c in excluded)
         self.undo_stack, self.redo_stack = [], []
         self.endResetModel()
+
+    def is_excluded(self, row, col):
+        return (row, str(self._df.columns[col])) in self.excluded
 
     def frame(self):
         return self._df
@@ -73,6 +81,18 @@ class DataFrameModel(QAbstractTableModel):
         if not index.isValid():
             return None
         value = self._df.iat[index.row(), index.column()]
+        if role in (Qt.FontRole, Qt.ForegroundRole, Qt.ToolTipRole) and self.excluded \
+                and self.is_excluded(index.row(), index.column()) and not _empty(value):
+            if role == Qt.FontRole:
+                from PySide6.QtGui import QFont
+                f = QFont()
+                f.setItalic(True)
+                f.setStrikeOut(True)
+                return f
+            if role == Qt.ForegroundRole:
+                from PySide6.QtGui import QColor
+                return QColor(150, 150, 150)
+            return "Excluded: kept here, left out of graphs, statistics and fits"
         if role in (Qt.DisplayRole, Qt.EditRole):
             if _empty(value):
                 return ""
@@ -103,8 +123,10 @@ class DataFrameModel(QAbstractTableModel):
         return str(section + 1)
 
     # ------------------------------------------------------------------ changes
-    def _replace(self, df):
+    def _replace(self, df, excluded=None):
         """Show ``df``: cells refresh in place when the shape and columns stay (the cursor stays)."""
+        if excluded is not None:
+            self.excluded = frozenset(excluded)
         if df.shape == self._df.shape and list(df.columns) == list(self._df.columns):
             self._df = df
             if len(df) and len(df.columns):
@@ -114,11 +136,16 @@ class DataFrameModel(QAbstractTableModel):
             self._df = df
             self.endResetModel()
 
-    def change(self, fn, what):
-        """Run ``fn(frame) -> frame`` as one undoable step."""
-        before = self._df.copy()
+    def change(self, fn, what, moved=None):
+        """Run ``fn(frame) -> frame`` as one undoable step; ``moved(excluded) -> excluded`` follows rows
+        and columns that move (default: excluded cells stay where they are)."""
+        before = (self._df.copy(), self.excluded)
         out = fn(self._df.copy())
-        self._replace(out if out is not None else before)
+        ex = frozenset(moved(set(self.excluded))) if moved else self.excluded
+        df = out if out is not None else before[0]
+        names = {str(c) for c in df.columns}
+        ex = frozenset((r, c) for r, c in ex if c in names and 0 <= r < len(df))
+        self._replace(df, ex)
         self.undo_stack.append(before)
         del self.undo_stack[:-UNDO_STEPS]
         self.redo_stack.clear()
@@ -127,18 +154,35 @@ class DataFrameModel(QAbstractTableModel):
     def undo(self):
         if not self.undo_stack:
             return False
-        self.redo_stack.append(self._df)
-        self._replace(self.undo_stack.pop())
+        self.redo_stack.append((self._df, self.excluded))
+        self._replace(*self.undo_stack.pop())
         self.edited.emit("Undone")
         return True
 
     def redo(self):
         if not self.redo_stack:
             return False
-        self.undo_stack.append(self._df)
-        self._replace(self.redo_stack.pop())
+        self.undo_stack.append((self._df, self.excluded))
+        self._replace(*self.redo_stack.pop())
         self.edited.emit("Redone")
         return True
+
+    def set_excluded(self, cells, exclude=True, what=None):
+        """Exclude (or include again) the values of ``cells`` [(row, column index)]; empty cells are skipped."""
+        keys = {(r, str(self._df.columns[c])) for r, c in cells
+                if 0 <= c < len(self._df.columns) and 0 <= r < len(self._df) and not _empty(self._df.iat[r, c])}
+        if not keys:
+            return 0
+        new = (set(self.excluded) | keys) if exclude else (set(self.excluded) - keys)
+        if new == set(self.excluded):
+            return 0
+        n = len(keys)
+        self.change(lambda df: df, what or (f"{n} value{'s' if n != 1 else ''} "
+                                            + ("excluded" if exclude else "included again")),
+                    moved=lambda _ex: new)
+        if len(self._df) and len(self._df.columns):
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self._df) - 1, len(self._df.columns) - 1))
+        return n
 
     def set_cells(self, cells, what="Cells changed"):
         """cells: [(row, column, text)]; rows and columns past the end are added."""
@@ -159,7 +203,8 @@ class DataFrameModel(QAbstractTableModel):
                 touched.add(col)
             _settle(df, touched)
             return df
-        self.change(fn, what)
+        typed = {(r, str(self._df.columns[c])) for r, c, _ in cells if c < len(self._df.columns)}
+        self.change(fn, what, moved=lambda ex: ex - typed)       # a new value counts again
 
     def paste(self, text, row, col, fill=None):
         """Paste tab-separated ``text`` with its top-left cell at (row, col). One value and a selection
@@ -172,7 +217,8 @@ class DataFrameModel(QAbstractTableModel):
                 all(str(c).startswith("Column ") for c in df.columns):
             from ..core.dataio import frame_from_text    # an empty new table: names and numbers as pasted
             new = frame_from_text(text)
-            self.change(lambda _df: new, f"Pasted {len(new)} rows × {len(new.columns)} columns")
+            self.change(lambda _df: new, f"Pasted {len(new)} rows × {len(new.columns)} columns",
+                        moved=lambda ex: set())
             return new.size
         if fill and len(grid) == 1 and len(grid[0]) == 1:
             cells = [(r, c, grid[0][0]) for r, c in fill]
@@ -189,11 +235,14 @@ class DataFrameModel(QAbstractTableModel):
             blank = pd.DataFrame({c: [np.nan] * n for c in df.columns}).astype(
                 {c: (df[c].dtype if pd.api.types.is_numeric_dtype(df[c]) else object) for c in df.columns})
             return pd.concat([df.iloc[:at], blank, df.iloc[at:]], ignore_index=True)
-        self.change(fn, f"{n} row{'s' if n != 1 else ''} added")
+        self.change(fn, f"{n} row{'s' if n != 1 else ''} added",
+                    moved=lambda ex: {(r + n if r >= at else r, c) for r, c in ex})
 
     def delete_rows(self, rows):
-        self.change(lambda df: df.drop(index=df.index[sorted(set(rows))]).reset_index(drop=True),
-                    f"{len(set(rows))} row{'s' if len(set(rows)) != 1 else ''} deleted")
+        gone = sorted(set(rows))
+        self.change(lambda df: df.drop(index=df.index[gone]).reset_index(drop=True),
+                    f"{len(gone)} row{'s' if len(gone) != 1 else ''} deleted",
+                    moved=lambda ex: {(r - sum(g < r for g in gone), c) for r, c in ex if r not in gone})
 
     def insert_column(self, at, name=None):
         def fn(df):
@@ -214,7 +263,8 @@ class DataFrameModel(QAbstractTableModel):
             raise ValueError(f"There is already a column '{name}'.")
         self.pending_rename = (str(old), name)       # read by the window while it handles ``edited``
         try:
-            self.change(lambda df: df.rename(columns={old: name}), f"Column '{old}' renamed to '{name}'")
+            self.change(lambda df: df.rename(columns={old: name}), f"Column '{old}' renamed to '{name}'",
+                        moved=lambda ex: {(r, name if c == str(old) else c) for r, c in ex})
         finally:
             self.pending_rename = None
         return True
@@ -322,6 +372,14 @@ class DataTable(QTableView):
         cells = [(i.row(), i.column()) for i in self.selectedIndexes()]
         return self.model().paste(text, r, c, fill=cells if len(cells) > 1 else None)
 
+    def toggle_excluded(self):
+        """Ctrl+Shift+X: exclude the selected values, or include them again if all are excluded."""
+        m = self.model()
+        cells = [(i.row(), i.column()) for i in self.selectedIndexes()]
+        if not cells:
+            return 0
+        return m.set_excluded(cells, not all(m.is_excluded(r, c) for r, c in cells))
+
     def clear_selection_cells(self):
         cells = [(i.row(), i.column()) for i in self.selectedIndexes()]
         if cells:
@@ -386,6 +444,9 @@ class DataTable(QTableView):
                 return m.redo()
             if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
                 return self.clear_selection_cells()
+            if e.key() == Qt.Key_X and e.modifiers() & (Qt.ControlModifier | Qt.MetaModifier) \
+                    and e.modifiers() & Qt.ShiftModifier:
+                return self.toggle_excluded()
             if e.key() in (Qt.Key_Return, Qt.Key_Enter) and self.currentIndex().isValid():
                 cur = self.currentIndex()                         # Enter: down a cell, adding a row at the end
                 if cur.row() == m.rowCount() - 1:
@@ -411,6 +472,18 @@ class DataTable(QTableView):
         menu.addAction("Paste", self.paste).setEnabled(bool(QApplication.clipboard().text().strip()))
         a = menu.addAction("Clear cells", self.clear_selection_cells)
         a.setEnabled(has)
+        menu.addSeparator()
+        cells = [(i.row(), i.column()) for i in self.selectedIndexes()]
+        if row is not None and row >= 0 and not has:
+            cells = [(row, c) for c in range(m.columnCount())]
+        if column is not None and column >= 0 and not has:
+            cells = [(r, column) for r in range(m.rowCount())]
+        some_in = any(not m.is_excluded(r, c) for r, c in cells)
+        some_out = any(m.is_excluded(r, c) for r, c in cells)
+        a = menu.addAction("Exclude values (keep them, but leave them out)", lambda: m.set_excluded(cells, True))
+        a.setEnabled(bool(cells) and some_in)
+        a = menu.addAction("Include values again", lambda: m.set_excluded(cells, False))
+        a.setEnabled(bool(cells) and some_out)
         menu.addSeparator()
         first = rows[0] if rows else m.rowCount()
         menu.addAction("Insert row above", lambda: m.insert_rows(first, 1))

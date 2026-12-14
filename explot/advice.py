@@ -25,6 +25,7 @@ KRUSKAL = "Kruskal-Wallis H test (non-parametric)"
 FRIEDMAN = "Friedman test (non-parametric)"
 EQUAL_VARIANCE_POSTHOC = {"Tukey's HSD", "Scheffe's test"}
 SHAPE_N = 10            # values per group needed to judge skew (fewer: too noisy)
+SCREEN_CATEGORIES = 5   # categories tested on their own from which a correction across them is suggested
 SD_RATIO = 3.0          # largest / smallest SD from which equal-variance tests mislead (variance ratio 9)
 
 
@@ -187,22 +188,18 @@ def hints(res, rerun=None, design=None):
 
     # 0. what the columns say about subjects and experiments
     if design is not None and design.in_every_group:
-        if design.kind == "replicate" and not is_superplot(res):
+        if design.kind == "replicate" and not design.chosen and not is_superplot(res):
             n_max = max(max(f.n) for f in fams)
-            text = (f"Up to {n_max} values per group come from only {design.units} experiments ('{design.column}'). "
-                    "The test treats every value as an independent replicate, so its n is far too large and its "
-                    "p-values far too small. The number of experiments is the n: ")
-            if grouped:
-                out.append(Hint(text + "average the values of each experiment first (one value per experiment "
-                                "and group), then test those.", "warning"))
-            else:
-                out.append(Hint(text + "a SuperPlot tests the experiment means and still shows every value.",
-                                "warning", {"kind": "Scatter dot", "replicate": design.column}, "Make a SuperPlot"))
+            out.append(Hint(f"Up to {n_max} values per group come from only {design.units} experiments "
+                            f"('{design.column}'). The test treats every value as an independent replicate, so its "
+                            "n is far too large and its p-values far too small. With this column as Replicate the "
+                            "statistics test one mean per experiment (the graph still shows every value).",
+                            "warning", {"replicate": design.column}, f"Use '{design.column}' as Replicate"))
         elif design.kind == "subject" and not paired and k >= 2:
             out.append(Hint(design.describe() + " If so, a paired test removes the differences between "
                             "subjects and usually has much more power.", "info",
                             {"replicate": design.column, "test_type": PAIRED_T, "anova_type": RM_ANOVA,
-                             "posthoc_type": st.PAIRED_POSTHOC, "grouped_analysis": st.GROUPED_SEPARATE_HOLM},
+                             "posthoc_type": st.PAIRED_POSTHOC, "grouped_analysis": st.GROUPED_SEPARATE_RAW},
                             "Use paired tests"))
 
     # 1. the choice for grouped data changes the conclusion
@@ -210,11 +207,11 @@ def hints(res, rerun=None, design=None):
         out += _grouped_choice(res, s, rerun, two_way)
 
     # 2. unequal spread with a test that assumes equal variances
-    if two_way and not any(h.action == {"grouped_analysis": st.GROUPED_SEPARATE_HOLM} for h in out):
+    if two_way and not any(h.action == {"grouped_analysis": st.GROUPED_SEPARATE_RAW} for h in out):
         ratio = all_cells(res).sd_ratio
         if ratio >= SD_RATIO:
             out.append(Hint(f"SDs differ {_fmt_ratio(ratio)}-fold: separate tests per category use each "
-                            "category's own variance instead of a pooled one.", "warning", {"grouped_analysis": st.GROUPED_SEPARATE_HOLM},
+                            "category's own variance instead of a pooled one.", "warning", {"grouped_analysis": st.GROUPED_SEPARATE_RAW},
                             "Use separate tests"))
     if not two_way and not paired:
         bad = [f for f in fams if f.sd_ratio >= SD_RATIO]
@@ -233,9 +230,19 @@ def hints(res, rerun=None, design=None):
                     out.append(Hint(f"The SDs differ {_fmt_ratio(f.sd_ratio)}-fold{where}. "
                                     + (lambda t: t[0].upper() + t[1:])(" and ".join(names))
                                     + " assume" + ("s" if len(names) == 1 else "") + " equal variances; "
-                                    "Welch's ANOVA with Tamhane's T2 does not.", "warning",
-                                    {"anova_type": WELCH_ANOVA, "posthoc_type": "Tamhane's T2"},
+                                    "Welch's ANOVA with Dunnett's T3 does not.", "warning",
+                                    {"anova_type": WELCH_ANOVA, "posthoc_type": "Dunnett's T3"},
                                     "Use Welch's ANOVA"))
+
+    # 2b. many categories tested on their own: a screen needs a correction across them
+    n_cat = len({c.category for c in res.comparisons if np.isfinite(c.p_value)})
+    if (grouped and s["grouped_analysis"] == st.GROUPED_SEPARATE_RAW and n_cat >= SCREEN_CATEGORIES
+            and any(c.p_value <= res.alpha for c in res.comparisons if np.isfinite(c.p_value))):
+        out.append(Hint(f"{n_cat} categories are tested, each on its own: with no effect anywhere, "
+                        f"{1 - (1 - res.alpha) ** n_cat:.0%} of such graphs still show at least one significant "
+                        "category. Fine when each category is its own question; if the graph is a screen and "
+                        "any hit counts, correct across the categories too.", "info",
+                        {"grouped_analysis": st.GROUPED_SEPARATE_HOLM}, "Correct across categories"))
 
     # 3. too few values
     if n_min < 2:
@@ -287,7 +294,7 @@ def _significant(res):
 
 def _grouped_choice(res, s, rerun, two_way):
     """Run the other analysis of grouped data; say so if it reaches other conclusions."""
-    other = st.GROUPED_SEPARATE_HOLM if two_way else st.GROUPED_TWO_WAY
+    other = st.GROUPED_SEPARATE_RAW if two_way else st.GROUPED_TWO_WAY
     try:
         alt = rerun({"grouped_analysis": other})
     except Exception:          # noqa: BLE001 - advice must never break the analysis
@@ -361,12 +368,13 @@ def recommend(paired, ranks, k, compare=st.COMPARE_ALL, control=None, two_way=No
         why.append(("Mann-Whitney test: " if two else "Kruskal-Wallis test with Dunn's comparisons: ")
                    + "independent groups compared by ranks, with no assumption about the shape of the data.")
     else:
-        s.update(test_type=WELCH_T, anova_type=WELCH_ANOVA, posthoc_type="Tamhane's T2")
-        why.append(("Welch's t-test: " if two else "Welch's ANOVA with Tamhane's T2: ")
+        s.update(test_type=WELCH_T, anova_type=WELCH_ANOVA, posthoc_type="Dunnett's T3")
+        why.append(("Welch's t-test: " if two else "Welch's ANOVA with Dunnett's T3: ")
                    + "independent groups compared by their means, without assuming equal variances (it "
                    "loses almost nothing when they are equal)."
-                   + ("" if two else " Tamhane's T2 stays reliable with small groups; Games-Howell "
-                      "(Format › Statistics) has a little more power with large groups."))
+                   + ("" if two else " Dunnett's T3 holds its false-positive rate with small groups (n = 3–6) "
+                      "and is always at least as sensitive as Tamhane's T2; Games-Howell suits groups of "
+                      "about 50 or more."))
     if paired and "replicate" in s:
         why.append(f"Values are matched by '{s['replicate']}'.")
     if k > 2 or compare != st.COMPARE_ALL:
@@ -379,12 +387,13 @@ def recommend(paired, ranks, k, compare=st.COMPARE_ALL, control=None, two_way=No
         else:
             why.append(f"All {k * (k - 1) // 2} pairs are compared, corrected for that number.")
     if two_way is not None:
-        s["grouped_analysis"] = st.GROUPED_TWO_WAY if two_way else st.GROUPED_SEPARATE_HOLM
+        s["grouped_analysis"] = st.GROUPED_TWO_WAY if two_way else st.GROUPED_SEPARATE_RAW
         if two_way:
             why = why[1:]           # the tests for one category do not apply
             why.append("Grouped data: one two-way ANOVA tests both factors and their interaction, then compares "
                        "the groups within each category (Šídák), with the variance pooled over all cells.")
         else:
-            why.append("Grouped data: a separate test in each category, corrected across categories "
-                       "(Holm-Šídák). Each category uses its own variance.")
+            why.append("Grouped data: a separate test in each category, each category on its own (its own "
+                       "variance; the post-hoc test corrects within the category). For a screen of many "
+                       "categories, correct across them as well (Statistics › Grouped data).")
     return s, why

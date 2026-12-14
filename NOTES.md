@@ -62,13 +62,14 @@ heatmap colour-bar width.
   exact test with odds ratio and relative risk (2 × 2), chi-square with Cramér's V (Monte Carlo p when
   expected counts are small), pairwise tests with Holm-Šídák, goodness of fit to an expected ratio.
 - Survival (`kinds/survival.py`): Kaplan–Meier curves, censor marks, log-log confidence bands, median
-  survival, number at risk, log-rank or Gehan-Breslow-Wilcoxon, Mantel–Haenszel hazard ratio, pairwise
+  survival, number at risk, log-rank or Gehan-Breslow-Wilcoxon, Cox hazard ratio (Efron ties), pairwise
   tests. Checked against Gehan's leukaemia data (log-rank χ² 16.79).
 - Estimation plots (`kinds/estimation.py`): Cumming and Gardner–Altman layouts, mean / median
-  difference or Hedges' g, BCa bootstrap intervals, permutation p, paired by the Replicate column.
+  difference or Hedges' g; t / noncentral t intervals with the t-test p (BCa bootstrap and permutation p for
+  medians), paired by the Replicate column.
 - Straight-line fits: slope test, Pearson and Spearman correlation, ANCOVA comparison of slopes and
   elevations (matches statsmodels).
-- Sample sheets: Contingency_Embryos, Contingency_Cross, Survival_Lifespan, Estimation_Paired.
+- Sample sheets: Embryo phenotypes, Genetic cross (counts), Fly lifespan, Paired animals.
 
 ## Second parity round (old settings audit)
 

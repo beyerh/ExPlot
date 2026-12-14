@@ -1,11 +1,13 @@
 """Editing data: pasted tables, the editable table, unsaved changes and autosave (run off-screen)."""
 
+import html
 import os
 import sys
 import tempfile
 from pathlib import Path
 
 import numpy as np
+from PySide6.QtCore import Qt
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -14,7 +16,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 QStandardPaths.setTestModeEnabled(True)
 from explot.core.dataio import frame_from_text  # noqa: E402
-from explot.ui.main_window import MainWindow, _rename_column  # noqa: E402
+from explot.ui.main_window import SAMPLE, MainWindow, _rename_column  # noqa: E402
 from explot.ui.table_model import DataFrameModel  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -137,6 +139,282 @@ def test_copied_svg_uses_a_pixel_grid_at_the_same_size():
     assert 'width="144pt"' in tag and 'height="72pt"' in tag and 'viewBox="0 0 192 96"' in tag
     assert svg.rstrip().endswith("</g>\n</svg>") and svg.count("<g transform=\"scale(1.33") == 1
     assert clipboard.px_units(b"<svg/>") == b"<svg/>"            # anything else: unchanged
+
+
+def test_sheets_chosen_added_and_deleted_with_their_graphs():
+    import pandas as pd
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtWidgets import QMessageBox
+    from explot.ui import sheet_picker
+    d = Path(tempfile.mkdtemp())
+    xl = d / "plate.xlsx"
+    with pd.ExcelWriter(xl) as x:
+        pd.DataFrame({"Category": list("AABB"), "Value": [1, 2, 3, 4]}).to_excel(x, sheet_name="Data", index=False)
+        pd.DataFrame({"t": [0, 1, 2], "y": [1.0, 2, 4]}).to_excel(x, sheet_name="Growth", index=False)
+        pd.DataFrame({"a": [1]}).to_excel(x, sheet_name="Notes", index=False)
+        pd.DataFrame({"a": [1]}).to_excel(x, sheet_name="_hidden", index=False)
+    csv = d / "extra run.csv"
+    pd.DataFrame({"Dose": [1, 10], "Resp": [0.1, 0.9]}).to_csv(csv, index=False)
+
+    def answer(untick=(), cancel=False):
+        def go():
+            dlg = next(x for x in app.topLevelWidgets() if isinstance(x, sheet_picker.SheetPicker) and x.isVisible())
+            for i in range(dlg.list.count()):
+                if dlg.list.item(i).data(Qt.UserRole) in untick:
+                    dlg.list.item(i).setCheckState(Qt.Unchecked)
+            dlg.reject() if cancel else dlg.accept()
+        QTimer.singleShot(30, go)
+
+    w = MainWindow()
+    answer(untick=("Notes",))
+    assert w.load_file(str(xl), ask=True) and list(w.book) == ["Data", "Growth"]
+    answer(cancel=True)
+    assert w.load_file(str(xl), ask=True) is False and list(w.book) == ["Data", "Growth"]
+    answer(untick=("Data",))
+    assert w.add_data_file(str(xl), ask=True) == ["Growth 2", "Notes"]      # a taken name gets a number
+    assert w.add_data_file(str(csv)) == ["extra run"] and w.current_sheet == "extra run"
+    assert w._dirty
+    _settle(w)
+    w.keep_draft()
+    _settle(w)
+    gid = w.graphs["extra run"]["graphs"][0]["id"]
+    w.add_graph_to_figure(gid, None)
+    orig_exec, orig_clicked = QMessageBox.exec, QMessageBox.clickedButton
+    QMessageBox.exec = lambda self: setattr(self, "_c", next(b for b in self.buttons() if b.text() == "Delete"))
+    QMessageBox.clickedButton = lambda self: getattr(self, "_c", None)
+    try:
+        w.delete_sheet("extra run")
+    finally:
+        QMessageBox.exec, QMessageBox.clickedButton = orig_exec, orig_clicked
+    assert "extra run" not in w.book and "extra run" not in w.graphs and gid not in w.graph_order
+    assert not any(p.get("sheet") == "extra run" for lay in w.figure_page.layouts for p in lay["panels"])
+    assert w.load_file.__defaults__ == (False,)       # scripts and the self-test are never asked
+    _close(w)
+
+
+def test_excluded_values_are_kept_but_left_out():
+    from PySide6.QtCore import Qt
+    w = _window("Group\tValue\nA\t1\nA\t2\nA\t3\nA\t100\nB\t4\nB\t5\nB\t6\nB\t7\n")
+    m = w.table_model
+    col = list(m.frame().columns).index("Value")
+    assert m.set_excluded([(3, col)]) == 1
+    _settle(w)
+    assert w.book[w.current_sheet]["Value"].iloc[3] == 100          # still in the table
+    assert np.isnan(w.df["Value"].iloc[3])                          # left out of the graph
+    assert m.data(m.index(3, col), Qt.FontRole).italic()
+    assert any("1 excluded value" in n for n in w.last_result.notes)
+    m.insert_rows(0, 1)                                            # rows move: the exclusion moves along
+    assert m.excluded == {(4, "Value")}
+    m.delete_rows([1])
+    assert m.excluded == {(3, "Value")}
+    m.rename_column(col, "Weight")
+    assert m.excluded == {(3, "Weight")}
+    m.undo()
+    assert m.excluded == {(3, "Value")}
+    m.set_cells([(3, col, "4")])                                    # a new value counts again
+    assert not m.excluded
+    m.undo()
+    assert m.excluded == {(3, "Value")}
+    _settle(w)
+    p = Path(tempfile.mkdtemp()) / "ex.explot"
+    w.project_path = str(p)
+    assert w.save_project()
+    w._dirty = False
+    assert w.load_file(str(p))
+    _settle(w)
+    assert w.excluded[w.current_sheet] == {(3, "Value")} and np.isnan(w.df["Value"].iloc[3])
+    assert w.table_model.is_excluded(3, col)
+    _close(w)
+
+
+def test_find_outliers_dialog_excludes_ticked_values():
+    from explot.ui.outlier_dialog import OutlierDialog
+    w = _window("Group\tValue\nA\t10\nA\t11\nA\t9.5\nA\t10.4\nA\t10.1\nA\t30\nB\t4\nB\t5\nB\t6\nB\t5.5\n")
+    d = OutlierDialog(w)
+    assert [(f[1], f[2]) for f in d.found] == [("Value", 5)]
+    d._exclude()
+    _settle(w)
+    assert w.table_model.excluded == {(5, "Value")}
+    assert not OutlierDialog(w).found                     # excluded values are not tested again
+    w.table_model.undo()
+    assert not w.table_model.excluded
+    _close(w)
+
+
+def test_area_under_curve_per_group_and_subject():
+    from explot.ui.auc_dialog import AucDialog
+    rows = ["Genotype\tMouse\tTime\tGlucose"]
+    for g, top in (("WT", 10), ("KO", 20)):
+        for m in range(3):
+            for t, f in zip([0, 15, 30, 60], [0.5, 1, 0.8, 0.5]):
+                rows.append(f"{g}\t{g}{m}\t{t}\t{top * f + m}")
+    w = _window("\n".join(rows) + "\n")
+    w.graph_panel.kind.setCurrentText("XY")
+    w.x_col.setCurrentText("Time")
+    for i in range(w.y_cols.count()):
+        it = w.y_cols.item(i)
+        it.setCheckState(Qt.Checked if it.text() == "Glucose" else Qt.Unchecked)
+    w.group_col.setCurrentText("Genotype")
+    w.rep_col.setCurrentText("Mouse")
+    _settle(w)
+    d = AucDialog(w)
+    wt = d.curve_df.set_index("Group").loc["WT"]
+    # mean WT curve: 6, 11, 9, 6 at 0, 15, 30, 60 -> 15*(6+11)/2 + 15*(11+9)/2 + 30*(9+6)/2
+    assert abs(wt["AUC"] - (127.5 + 150 + 225)) < 1e-9
+    assert len(d.subj_df) == 6
+    d.base.setCurrentText("First Y of each curve")
+    assert abs(d.subj_df.set_index("Subject").loc["WT0", "AUC"] - (37.5 + 60 + 45)) < 1e-9
+    n = len(w.book)
+    d.make_sheet()
+    assert len(w.book) == n + 1 and list(w.book[w.current_sheet].columns)[:3] == ["Group", "Subject", "AUC"]
+    _close(w)
+
+
+def test_tests_from_summary_values_and_many_t_tests():
+    import numpy as np
+    import pandas as pd
+    from scipy import stats
+    from statsmodels.stats.multitest import multipletests
+    from PySide6.QtWidgets import QTableWidgetItem
+    from explot.ui.summary_dialog import SummaryDialog
+    from explot.ui.multi_t_dialog import MultiTDialog
+    w = _window("Cond\tMean\tSD\nCtrl\t10\t1\nDrug A\t14\t2.5\nDrug B\t7.5\t0.8\n")
+    w.graph_panel.kind.setCurrentText("Bar")
+    w.x_col.setCurrentText("Cond")
+    w.err_col.setCurrentText("SD")
+    _settle(w)
+    assert w.last_result is not None and w.last_result.groups == ["Ctrl", "Drug A", "Drug B"]   # SD is no value
+    d = SummaryDialog(w)
+    assert [d.table.item(i, 1).text() for i in range(3)] == ["10", "14", "7.5"]     # taken from the graph
+    for i in range(3):
+        d.table.setItem(i, 3, QTableWidgetItem("5"))
+    d.run()
+    assert "One-way ANOVA: F(2, 12) = 20.44" in d.out.toPlainText()
+    _close(w)
+
+    rng = np.random.default_rng(1)
+    A = rng.lognormal(5, 0.25, (60, 3))
+    B = rng.lognormal(5, 0.25, (60, 3))
+    B[:8] *= 5
+    df = pd.DataFrame(np.c_[A, B], columns=["A1", "A2", "A3", "B1", "B2", "B3"])
+    df.insert(0, "Gene", [f"G{i}" for i in range(60)])
+    w = _window(df.to_csv(sep="\t", index=False))
+    d = MultiTDialog(w)
+    d.run()
+    p = [stats.ttest_ind(B[i], A[i], equal_var=False).pvalue for i in range(60)]
+    assert np.allclose(d.res["P"], p)
+    assert np.allclose(d.res["q (adjusted P)"], multipletests(p, method="fdr_tsbky")[1])
+    assert np.allclose(d.res["log2 fold change"], np.log2(B.mean(1) / A.mean(1)))
+    assert set(d.res.loc[d.res["Result"] == "Up", "Feature"]) <= {f"G{i}" for i in range(8)}
+    d.to_sheet()
+    assert w.current_sheet.startswith("t-tests of") and len(w.df) == 60
+    _close(w)
+    long = df.melt(id_vars="Gene", var_name="Rep", value_name="Val")
+    long["Grp"] = long["Rep"].str[0]
+    w = _window(long[["Gene", "Grp", "Val"]].to_csv(sep="\t", index=False))
+    d = MultiTDialog(w)
+    assert d.layout_box.currentIndex() == 1 and (d.l_a.currentText(), d.l_b.currentText()) == ("A", "B")
+    d.run()
+    assert np.allclose(d.res["P"], p)
+    _close(w)
+
+
+def test_replace_data_and_ddct():
+    import pandas as pd
+    import tempfile
+    w = _window("Cond\tVal\nA\t1\nA\t2\nB\t5\nB\t6\n")
+    w.graph_panel.kind.setCurrentText("Bar")
+    _settle(w)
+    w.table_model.set_excluded({(0, 1)})
+    path = os.path.join(tempfile.mkdtemp(), "new.csv")
+    pd.DataFrame({"Cond": list("AABBCC"), "Val": [10, 20, 50, 60, 7, 8]}).to_csv(path, index=False)
+    assert w.replace_sheet_data(path)
+    _settle(w)
+    assert w.last_result.groups == ["A", "B", "C"] and not w.excluded.get(w.current_sheet)
+    w.table_model.undo()
+    _settle(w)
+    assert w.last_result.groups == ["A", "B"] and w.excluded[w.current_sheet] == {(0, "Val")}
+    _close(w)
+
+    from explot.ui.ddct_dialog import DdctDialog
+    rows = []
+    for g, s_, x in [("Ctrl", "C1", 25.0), ("Ctrl", "C2", 25.2), ("Treated", "T1", 23.0), ("Treated", "T2", 23.2)]:
+        for _ in range(3):
+            rows += [(s_, g, "Detector", "GAPDH", 20.0 + (0.1 if s_.endswith("2") else 0)), (s_, g, "Detector", "GeneX", x)]
+    rows.append(("T2", "Treated", "Detector", "GeneX", "Undetermined"))
+    df = pd.DataFrame(rows, columns=["Sample Name", "Condition", "Instrument", "Target Name", "CT"])
+    w = _window(df.to_csv(sep="\t", index=False))
+    d = DdctDialog(w)
+    assert (d.sample.currentText(), d.target.currentText(), d.ct.currentText(), d.group.currentText(),
+            d.references(), d.control.currentText()) == ("Sample Name", "Target Name", "CT", "Condition",
+                                                         ["GAPDH"], "Ctrl")
+    d.run()
+    r = d.res.set_index("Sample")
+    assert abs(r.loc["T1", "ΔΔCt"] + 2.05) < 1e-9 and abs(r.loc["T1", "Relative expression"] - 2 ** 2.05) < 1e-9
+    assert abs(r.loc[["C1", "C2"], "ΔΔCt"].mean()) < 1e-12              # the control averages to 0
+    assert "Undetermined" in d.notes.text()
+    d.to_sheet()
+    assert w.current_sheet.startswith("ΔΔCt of") and len(w.df) == 4
+    _close(w)
+
+
+def test_statistics_panel_greys_out_what_does_not_apply():
+    """Only the settings used for the groups shown now are active, and the panel names the pipeline."""
+    from explot.ui.main_window import MainWindow, SAMPLE
+    from explot.core import stats as st
+    w = MainWindow()
+    w.load_file(str(SAMPLE))
+    P = w.stats_panel
+    try:
+        w.open_sheet("Three conditions")
+        _settle(w)
+        assert P.anova.isEnabled() and P.posthoc.isEnabled() and not P.ttest.isEnabled()
+        assert not P.grouped.isEnabled() and "3 groups → Welch's ANOVA → Dunnett's T3" in html.unescape(P.pipeline.text())
+        levels = [str(v) for v in w.last_result.stats.tests_run and
+                  [d.group for d in w.last_result.stats.descriptives]]
+        w.graph_panel.x_order.set_state({"hidden": [levels[-1]]})       # untick one group: 2 groups left
+        w.render()
+        assert P.ttest.isEnabled() and P.alternative.isEnabled() and not P.anova.isEnabled()
+        assert "2 groups → Welch's t-test" in html.unescape(P.pipeline.text()), P.pipeline.text()
+        assert "2 groups" in P.anova.toolTip()
+        w.open_sheet("Three groups × categories")
+        _settle(w)
+        P.apply({"grouped_analysis": st.GROUPED_TWO_WAY})
+        _settle(w)
+        assert P.grouped.isEnabled() and not P.anova.isEnabled() and not P.posthoc.isEnabled()
+        assert "Two-way ANOVA → Tukey" in html.unescape(P.pipeline.text())
+        P.enabled.setChecked(False)
+        _settle(w)
+        assert P.pipeline.isHidden() and P.ttest.isEnabled() and P.anova.isEnabled()
+    finally:
+        _close(w)
+
+
+def test_every_statistics_setting_reaches_the_calculation():
+    """Each setting of the Statistics panel arrives in the calculation (none dropped on the way)."""
+    from explot.core import stats as st
+    w = MainWindow()
+    w.show()
+    try:
+        w.load_file(str(SAMPLE))
+        app.processEvents()
+        w.open_sheet("Three groups × categories")
+        _settle(w)
+        sp = w.stats_panel
+        sp.apply({"grouped_analysis": st.GROUPED_TWO_WAY, "two_way_family": st.FAMILY_CATEGORY})
+        _settle(w)
+        got = w.last_result.stats.settings
+        for key, value in sp.settings().items():
+            if key not in ("ref_value", "control", "pairs") and value not in (None, ""):
+                assert got.get(key) == value, (key, got.get(key), value)
+        assert all("Šídák across" not in c.adjustment for c in w.last_result.stats.comparisons)
+        assert sp.method.text().startswith("<b>Tukey</b>") and not sp.cmp_form.isRowVisible(sp.posthoc)
+        sp.apply({"comparisons": st.COMPARE_CONTROL})
+        _settle(w)
+        assert sp.method.text().startswith("<b>Dunnett</b>")
+        assert w.last_result.stats.comparisons[0].test.startswith("Dunnett")
+    finally:
+        _close(w)
 
 
 if __name__ == "__main__":

@@ -19,10 +19,13 @@ import pandas as pd
 from scipy import optimize, stats
 
 from .core import fitting
+from .core import stats as st
 
 CURVE_COLOURS = ["Group colours", "Black"]
 BAND_COLOURS = ["Same as curve", "Grey", "Black"]
 CURVE_RANGES = ["Data range", "Whole X axis"]
+WEIGHTINGS = ["None (least squares)", "1/Y² (relative distances)", "1/Y (Poisson, counts)"]
+NO_COMPARE = "(none)"
 
 
 @dataclass
@@ -36,6 +39,8 @@ class FitOptions:
     curve_range: str = "Data range"
     line_width: float = 1.6
     interpolate: str = ""                        # Y values, comma/space separated
+    weighting: str = "None (least squares)"
+    compare: str = ""                            # another model to compare with (F test / AICc)
 
 
 @dataclass
@@ -58,6 +63,8 @@ class FitReport:
     global_result: object = None      # FitResult of the global fit (all data)
     f_test: dict = field(default_factory=dict)
     interpolated: list = field(default_factory=list)   # (group, y, x or None, note)
+    comparison: list = field(default_factory=list)     # one dict per data set: this model vs opts.compare
+    weighting: str = ""
     linear: list = field(default_factory=list)         # lines of the linear-regression summary
     notes: list = field(default_factory=list)
     error: str = ""
@@ -77,6 +84,7 @@ class FitReport:
                 out += [f"  fit failed: {g.error}", ""]
                 continue
             out.append(format_result(g.result, self.model, self.shared, level))
+            out.append(residual_checks(g, self.func, self.weighting))
             if g.band_hidden:
                 out.append("  ! No band drawn: it would be far wider than the data because the parameters are "
                            "poorly determined. Consider fixing a parameter or a simpler model.")
@@ -91,6 +99,26 @@ class FitReport:
                 out.append(f"  F({t['df_num']}, {t['df_den']}) = {t['F']:.4g}   p = {_p(t['p'])}")
                 out.append(f"  Conclusion: {t['conclusion']}")
             out.append("")
+        if self.comparison:
+            other = self.comparison[0]["other"]
+            out.append(f"Which model fits better?  {self.model_name} or {other}")
+            for c in self.comparison:
+                who = f"  {c['group']}: " if c["group"] is not None else "  "
+                if c.get("error"):
+                    out.append(f"{who}{c['error']}")
+                    continue
+                if "aic_winner" in c:
+                    out.append(f"{who}AICc prefers {c['aic_winner']} (probability {c['aic_prob']:.1%}; "
+                               f"ΔAICc = {c['delta_aicc']:.3g})")
+                else:
+                    out.append(f"{who}AICc: too few points for the larger model")
+                if c.get("F") is not None:
+                    out.append(f"{' ' * len(who)}Extra sum-of-squares F test ({c['simple']} is the simpler model): "
+                               f"F({c['df_num']}, {c['df_den']}) = {c['F']:.4g}, p = {_p(c['p'])} → "
+                               f"{c['f_winner']}")
+            out.append("  The F test is valid only if the simpler model is a special case of the other (nested, e.g. "
+                       "Hill slope fixed to 1); AICc works for any two models.")
+            out.append("")
         if self.interpolated:
             out.append("Interpolated X values (from the fitted curve)")
             for g, yv, xv, note in self.interpolated:
@@ -101,6 +129,13 @@ class FitReport:
         if self.linear:
             out += self.linear + [""]
         out += [f"Note: {n}" for n in self.notes]
+        from .provenance import versions_line
+        out += ["", "How it was computed",
+                "  - Least-squares fit: scipy.optimize.curve_fit"
+                + ("; linear regression: scipy.stats.linregress" if self.linear else ""),
+                "  - Confidence and prediction bands, model comparison, runs test: ExPlot's own code with SciPy "
+                "distributions",
+                "", "Software", f"  {versions_line()}"]
         return "\n".join(out).rstrip() + "\n"
 
     def table(self, level=0.95):
@@ -161,6 +196,135 @@ def _settings(model, opts):
     return names, starts, fixed, shared
 
 
+def _limits(names, opts):
+    """(lower, upper) of each parameter from the Min / Max columns (None: no limit)."""
+    def num(v):
+        try:
+            v = float(v)
+            return v if math.isfinite(v) else None
+        except (TypeError, ValueError):
+            return None
+    lower = [num(opts.params.get(n, {}).get("min")) for n in names]
+    upper = [num(opts.params.get(n, {}).get("max")) for n in names]
+    return lower, upper
+
+
+def _sigma(weighting, yhat):
+    """Relative scatter of each point for the weighting (from the curve, as Prism does)."""
+    if weighting.startswith("1/Y²"):
+        return np.abs(yhat)
+    if weighting.startswith("1/Y "):
+        return np.sqrt(np.abs(yhat))
+    return None
+
+
+def weighted_fit(func, x, y, starts, fixed, names, lower=None, upper=None, weighting=""):
+    """fitting.fit_model with weights from the fitted curve: fit, weight by the curve, fit again until
+    the parameters settle (a few rounds)."""
+    res = fitting.fit_model(func, x, y, starts, fixed, names, lower, upper)
+    if not weighting or weighting.startswith("None"):
+        return res
+    for _ in range(12):
+        sig = _sigma(weighting, fitting._safe_eval(func, x, res.popt))
+        if sig is None or np.any(sig <= 0) or not np.all(np.isfinite(sig)):
+            raise ValueError("Weighting by 1/Y² or 1/Y needs a curve that does not reach zero.")
+        new = fitting.fit_model(func, x, y, [res.popt] + list(starts), fixed, names, lower, upper, sigma=sig)
+        done = np.allclose(new.popt, res.popt, rtol=1e-7, atol=1e-12)
+        res = new
+        if done:
+            break
+    res.weighting = weighting
+    return res
+
+
+def _aicc(ss, n, k):
+    """AICc of a least-squares fit with k fitted parameters (+1 for the scatter)."""
+    k = k + 1
+    if n - k - 1 <= 0 or ss <= 0:
+        return math.nan
+    return n * math.log(ss / n) + 2 * k + 2 * k * (k + 1) / (n - k - 1)
+
+
+def compare_fits(name_a, res_a, name_b, res_b):
+    """AICc and (when the parameter counts differ) the extra sum-of-squares F test of two fits."""
+    ka, kb = res_a.n - res_a.dof, res_b.n - res_b.dof
+    aa, ab = _aicc(res_a.ss, res_a.n, ka), _aicc(res_b.ss, res_b.n, kb)
+    out = {"other": name_b}
+    if math.isfinite(aa) and math.isfinite(ab):
+        d = ab - aa                               # > 0: model a is better
+        pa = 1 / (1 + math.exp(-0.5 * d)) if abs(d) < 1400 else float(d > 0)
+        out.update(delta_aicc=abs(d), aic_winner=name_a if d > 0 else name_b, aic_prob=pa if d > 0 else 1 - pa)
+    if ka != kb:
+        (sname, s), (cname, c) = ((name_a, res_a), (name_b, res_b)) if ka < kb else ((name_b, res_b), (name_a, res_a))
+        if s.dof > c.dof > 0:
+            F = ((s.ss - c.ss) / (s.dof - c.dof)) / (c.ss / c.dof)
+            p = float(stats.f.sf(max(F, 0.0), s.dof - c.dof, c.dof))
+            out.update(F=float(F), df_num=int(s.dof - c.dof), df_den=int(c.dof), p=p, simple=sname,
+                       f_winner=(f"{cname} fits better (p < 0.05)" if p < 0.05 else f"keep {sname}, the simpler model"))
+    if "aic_winner" not in out and "F" not in out:
+        out["error"] = "too few points to compare the models"
+    return out
+
+
+def runs_test(resid):
+    """P value of too few runs of residuals with the same sign (in X order): a curve that misses a trend."""
+    signs = [r > 0 for r in resid if r != 0]
+    n1, n2 = sum(signs), len(signs) - sum(signs)
+    if n1 == 0 or n2 == 0:
+        return math.nan, 0
+    runs = 1 + sum(a != b for a, b in zip(signs, signs[1:]))
+    total = math.comb(n1 + n2, n1)
+    p = 0.0
+    for r in range(2, runs + 1):
+        k = r // 2
+        if r % 2 == 0:
+            ways = 2 * math.comb(n1 - 1, k - 1) * math.comb(n2 - 1, k - 1)
+        else:
+            ways = math.comb(n1 - 1, k - 1) * math.comb(n2 - 1, k) + math.comb(n1 - 1, k) * math.comb(n2 - 1, k - 1)
+        p += ways / total
+    return min(p, 1.0), runs
+
+
+def residuals_frame(report):
+    """X, Y, the curve and the residual of every point (weighted residuals too when weighted)."""
+    rows = []
+    for g in report.groups:
+        if g.result is None:
+            continue
+        fit = fitting._safe_eval(report.func, g.x, g.result.popt)
+        for xv, yv, fv in zip(g.x, g.y, fit):
+            row = {"Data set": "All" if g.name is None else g.name, "X": xv, "Y": yv, "Curve": fv,
+                   "Residual": yv - fv}
+            if report.weighting:
+                sig = _sigma(report.weighting, np.array([fv]))
+                row["Weighted residual"] = (yv - fv) / sig[0] if sig is not None and sig[0] > 0 else np.nan
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def residual_checks(g, func, weighting=""):
+    """Runs test and normality of the residuals of one fit (text lines)."""
+    if g.result is None or func is None or len(g.x) < 5:
+        return ""
+    order = np.argsort(g.x, kind="stable")
+    resid = (g.y - fitting._safe_eval(func, g.x, g.result.popt))[order]
+    if weighting and not weighting.startswith("None"):
+        sig = _sigma(weighting, fitting._safe_eval(func, g.x, g.result.popt))[order]
+        if sig is not None and np.all(sig > 0):
+            resid = resid / sig
+    p_runs, runs = runs_test(resid)
+    lines = []
+    if math.isfinite(p_runs):
+        lines.append(f"  Runs test: {runs} runs, p = {_p(p_runs)}"
+                     + ("  ! the curve systematically deviates from the data (try another model)" if p_runs < 0.05
+                        else "  (no sign that the curve misses a trend)"))
+    if len(resid) >= 8:
+        w, p_norm = stats.shapiro(resid)
+        lines.append(f"  Residuals normal? Shapiro-Wilk W = {w:.3f}, p = {_p(p_norm)}"
+                     + ("  ! not normally distributed" if p_norm < 0.05 else ""))
+    return "\n".join(lines)
+
+
 def fit_datasets(datasets, model_name, model, opts):
     """Fit ``datasets`` ([(name, x, y)]) with one model. Returns a FitReport."""
     names = [p[0] for p in model["parameters"]]
@@ -171,7 +335,12 @@ def fit_datasets(datasets, model_name, model, opts):
         report.error = f"the model formula is invalid: {e}"
         return report
     names, entries, fixed, shared = _settings(model, opts)
+    lower, upper = _limits(names, opts)
     func = report.func
+    report.weighting = "" if opts.weighting.startswith("None") else opts.weighting
+    if report.weighting:
+        report.notes.append(f"Weighted fit ({report.weighting}), weights from the curve: sums of squares, R², "
+                            "Sy.x and the residual checks are weighted.")
 
     # 1. separate fits (always: they are the alternative model of the F test)
     for name, x, y in datasets:
@@ -179,7 +348,7 @@ def fit_datasets(datasets, model_name, model, opts):
         try:
             starts = fitting.start_candidates(model_name, names, g.x, g.y, entries, fixed, func)
             # entered start values win for parameters the user typed; estimates fill the rest
-            g.result = fitting.fit_model(func, g.x, g.y, starts, fixed, names)
+            g.result = weighted_fit(func, g.x, g.y, starts, fixed, names, lower, upper, opts.weighting)
         except Exception as e:
             g.error = str(e)
         report.groups.append(g)
@@ -189,7 +358,7 @@ def fit_datasets(datasets, model_name, model, opts):
         report.shared = shared_names
         sep = report.groups
         try:
-            glob, views = _global_fit(func, names, entries, fixed, shared, sep)
+            glob, views = _global_fit(func, names, entries, fixed, shared, sep, lower, upper, opts.weighting)
             report.global_result = glob
             report.groups = [GroupFit(g.name, g.x, g.y, v) for g, v in zip(sep, views)]
             report.f_test = _f_test(sep, glob)
@@ -199,6 +368,9 @@ def fit_datasets(datasets, model_name, model, opts):
     elif shared_names:
         report.notes.append("Shared parameters need two or more data sets (choose a group column).")
 
+    other = (opts.compare or "").strip()
+    if other and other != NO_COMPARE and other != model_name:
+        _compare_models(report, opts, other)
     _interpolate(report, opts)
     if is_linear(model):
         report.linear = linear_summary(datasets, intercept_fixed=bool(fixed[0]) if fixed else False)
@@ -229,7 +401,7 @@ def linear_summary(datasets, intercept_fixed=False, alpha=0.05):
         if len(x) < 3 or np.ptp(x) == 0:
             continue
         lr = sstats.linregress(x, y)
-        rho, p_rho = sstats.spearmanr(x, y)
+        rho, p_rho = st.spearman(x, y)
         rows.append((name, len(x), lr.slope, lr.stderr, lr.pvalue, lr.rvalue, rho, p_rho))
         fits.append((x, y))
     if not rows:
@@ -275,7 +447,39 @@ def linear_summary(datasets, intercept_fixed=False, alpha=0.05):
     return out
 
 
-def _global_fit(func, names, entries, fixed, shared, sep):
+def _compare_models(report, opts, other):
+    from . import models as model_lib
+    lib, _ = model_lib.load_all()
+    m2 = lib.get(other)
+    if not m2:
+        report.notes.append(f"Model '{other}' to compare with is not in the library.")
+        return
+    names2 = [p[0] for p in m2["parameters"]]
+    try:
+        f2 = fitting.build_model_function(m2["formula"], names2)
+    except Exception as e:
+        report.notes.append(f"Model '{other}' cannot be used: {e}")
+        return
+    entries2 = [float(p[1]) for p in m2["parameters"]]
+    for g in report.groups:
+        row = {"group": g.name, "other": other}
+        if g.result is None:
+            row["error"] = "this model did not fit"
+            report.comparison.append(row)
+            continue
+        try:
+            starts = fitting.start_candidates(other, names2, g.x, g.y, entries2, [False] * len(names2), f2)
+            r2 = weighted_fit(f2, g.x, g.y, starts, [False] * len(names2), names2, weighting=opts.weighting)
+            row.update(compare_fits(report.model_name, g.result, other, r2))
+        except Exception as e:
+            row["error"] = f"{other} did not fit ({e})"
+        report.comparison.append(row)
+    if report.shared:
+        report.notes.append("The model comparison uses the fits of each data set; with shared parameters the "
+                            "global fit's values are shown above.")
+
+
+def _global_fit(func, names, entries, fixed, shared, sep, lower=None, upper=None, weighting=""):
     """One fit of all data sets with shared parameters; returns (FitResult, per-group views)."""
     ok = [g for g in sep if g.result is not None]
     if len(ok) < len(sep):
@@ -320,7 +524,13 @@ def _global_fit(func, names, entries, fixed, shared, sep):
     for p in range(P):   # second start: shared values from the first data set
         if shared[p]:
             alt[layout[p][0]] = float(sep[0].result.popt[p])
-    res = fitting.fit_model(gfunc, pos, y_all, [start, alt], gfixed, gnames)
+    glo = gup = None
+    if lower is not None and (any(v is not None for v in lower) or any(v is not None for v in upper)):
+        glo, gup = [None] * len(gnames), [None] * len(gnames)
+        for p in range(P):
+            for k in set(layout[p]):
+                glo[k], gup[k] = lower[p], upper[p]
+    res = weighted_fit(gfunc, pos, y_all, [start, alt], gfixed, gnames, glo, gup, weighting)
     views = []
     for gi, g in enumerate(sep):
         idx = layout[:, gi]
@@ -331,6 +541,7 @@ def _global_fit(func, names, entries, fixed, shared, sep):
         ss_tot = float(np.sum((g.y - g.y.mean()) ** 2))
         v = fitting.FitResult(names, popt, cov, list(fixed), len(g.x), res.dof, res.ss,
                               1 - ss / ss_tot if ss_tot > 0 else float("nan"), res.cov_ok)
+        v.weighting = res.weighting
         v.notes = [n for n in res.notes if "[" not in n]  # per-group-name notes are confusing here
         views.append(v)
     return res, views

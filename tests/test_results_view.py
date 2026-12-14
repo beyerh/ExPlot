@@ -102,10 +102,10 @@ def test_own_analysis_summaries_of_every_graph_type():
     book = pd.read_excel(os.path.join(os.path.dirname(__file__), "..", "sample_data", "example_data.xlsx"),
                          sheet_name=None)
     cases = {
-        "Contingency_Embryos": dict(kind="Contingency", x="Treatment", group="Phenotype"),
-        "Survival_Lifespan": dict(kind="Survival", x="Days", y=["Death"], group="Genotype"),
-        "Estimation_Paired": dict(kind="Estimation", x="Treatment", y=["Cell area (um2)"]),
-        "Histogram_Grouped": None, "Heatmap_Corr": None, "DualAxis_Columns": None,
+        "Embryo phenotypes": dict(kind="Contingency", x="Treatment", group="Phenotype"),
+        "Fly lifespan": dict(kind="Survival", x="Days", y=["Death"], group="Genotype"),
+        "Paired animals": dict(kind="Estimation", x="Treatment", y=["Cell area (um2)"]),
+        "Histogram by group": None, "Gene correlation": None, "Two Y axes": None,
     }
     from explot.guess import guess
     v = rv.ResultsView()
@@ -124,7 +124,7 @@ def test_own_analysis_summaries_of_every_graph_type():
         assert v.view() == "Summary" and not v.sum_text.isVisibleTo(v), sheet
         assert sm.tables or sm.notes, sheet
         assert v.copy_text().strip(), sheet
-    sm = render(book["Survival_Lifespan"], PlotSpec(kind="Survival", x="Days", y=["Death"], group="Genotype"),
+    sm = render(book["Fly lifespan"], PlotSpec(kind="Survival", x="Days", y=["Death"], group="Genotype"),
                 Figure()).analysis.summary
     assert sm.p is not None and sm.badge and [t.title for t in sm.tables][0] == "Median survival"
 

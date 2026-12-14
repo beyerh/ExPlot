@@ -284,6 +284,9 @@ def upgrade_models(user_models, defaults, seen_defaults=None):
 # Fitting
 # ----------------------------------------------------------------------------
 
+# parameters that are positive by nature: their CI is computed on the log scale (see FitResult.param_ci)
+POSITIVE_PARAMS = {"EC50", "EC50_A", "EC50_B", "IC50", "ED", "ED50", "Km", "Ki", "KD", "Kd"}
+
 @dataclass
 class FitResult:
     param_names: list
@@ -296,6 +299,7 @@ class FitResult:
     r_squared: float
     cov_ok: bool
     notes: list = field(default_factory=list)
+    weighting: str = ""          # "", "1/Y²…" or "1/Y …": the scatter grows with the curve (prediction band)
 
     @property
     def perr(self):
@@ -305,9 +309,24 @@ class FitResult:
     def sy_x(self):
         return math.sqrt(self.ss / self.dof) if self.dof > 0 else float('nan')
 
+    def positive_params(self):
+        """Indices of parameters that can only be positive (concentrations, constants): their CI is computed
+        on the log scale and back-transformed, so it is asymmetric and never reaches 0 (as Prism's EC50)."""
+        names = list(self.param_names)
+        out = [i for i, n in enumerate(names) if n in POSITIVE_PARAMS]
+        if names[:4] == ["A", "B", "C", "D"] and len(names) in (4, 5):      # 4PL / 5PL: C is the EC50
+            out.append(2)
+        return out
+
     def param_ci(self, level=0.95):
         t = stats.t.ppf((1 + level) / 2, self.dof)
-        return self.popt - t * self.perr, self.popt + t * self.perr
+        lo, hi = self.popt - t * self.perr, self.popt + t * self.perr
+        for i in self.positive_params():
+            v, se = self.popt[i], self.perr[i]
+            if v > 0 and np.isfinite(se) and not self.fixed[i]:
+                f = math.exp(t * se / v)            # delta method: SE(ln v) = SE(v) / v
+                lo[i], hi[i] = v / f, v * f
+        return lo, hi
 
 
 def _expand(free_vals, p_template, free_idx):
@@ -322,12 +341,14 @@ def _safe_eval(model_func, x, params):
     return np.broadcast_to(np.asarray(y, dtype=float), np.shape(x))
 
 
-def fit_model(model_func, x, y, starts, fixed, param_names=None):
+def fit_model(model_func, x, y, starts, fixed, param_names=None, lower=None, upper=None, sigma=None):
     """Fit ``model_func(x, *params)`` to data.
 
     ``starts`` is a list of full parameter vectors to try as initial values
     (fixed parameters take their value from the first start).  The fit with
     a finite covariance and the smallest sum of squares wins.
+    ``lower`` / ``upper``: limits of each parameter (None or ±inf: none).
+    ``sigma``: relative scatter of each point (weighting 1/sigma²); sums of squares and R² are then weighted.
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
@@ -336,6 +357,15 @@ def fit_model(model_func, x, y, starts, fixed, param_names=None):
     param_names = list(param_names) if param_names else [f"p{i}" for i in range(k)]
     free_idx = np.array([i for i in range(k) if not fixed[i]], dtype=int)
     template = np.asarray(starts[0], dtype=float).copy()
+    lo_all = np.array([-np.inf if v is None else float(v) for v in (lower or [None] * k)])
+    hi_all = np.array([np.inf if v is None else float(v) for v in (upper or [None] * k)])
+    lo_free, hi_free = lo_all[free_idx] if k else lo_all, hi_all[free_idx] if k else hi_all
+    limited = bool(np.any(np.isfinite(lo_free)) or np.any(np.isfinite(hi_free)))
+    if np.any(lo_free >= hi_free):
+        raise ValueError("A parameter's minimum must be below its maximum.")
+    sig = None if sigma is None else np.asarray(sigma, dtype=float)
+    if sig is not None and (sig.shape != x.shape or not np.all(np.isfinite(sig)) or np.any(sig <= 0)):
+        raise ValueError("Weighting needs Y values that are not zero (1/Y² or 1/Y).")
     n = len(x)
     dof = n - len(free_idx)
     if dof <= 0:
@@ -354,6 +384,10 @@ def fit_model(model_func, x, y, starts, fixed, param_names=None):
             p0 = np.asarray(start, dtype=float)[free_idx]
             if not np.all(np.isfinite(p0)):
                 continue
+            if limited:      # a start inside the limits (a little away from them)
+                span = np.where(np.isfinite(hi_free - lo_free), (hi_free - lo_free) * 1e-6, 1e-6)
+                p0 = np.clip(p0, lo_free + np.where(np.isfinite(lo_free), span, 0),
+                             hi_free - np.where(np.isfinite(hi_free), span, 0))
             key = tuple(np.round(p0, 12))
             if key in seen:
                 continue
@@ -361,7 +395,12 @@ def fit_model(model_func, x, y, starts, fixed, param_names=None):
             try:
                 with warnings.catch_warnings(), np.errstate(all='ignore'):
                     warnings.simplefilter("ignore")
-                    popt, pcov = curve_fit(wrapped, x, y, p0=p0, maxfev=20000)
+                    kw = {"sigma": sig, "absolute_sigma": False} if sig is not None else {}
+                    if limited:
+                        popt, pcov = curve_fit(wrapped, x, y, p0=p0, bounds=(lo_free, hi_free), max_nfev=20000,
+                                               **kw)
+                    else:
+                        popt, pcov = curve_fit(wrapped, x, y, p0=p0, maxfev=20000, **kw)
             except Exception:
                 continue
             if not np.all(np.isfinite(popt)):
@@ -373,9 +412,10 @@ def fit_model(model_func, x, y, starts, fixed, param_names=None):
             candidates.append((_expand(popt, template, free_idx), full_cov, cov_ok))
 
     best = None
+    wts = np.ones_like(y) if sig is None else 1.0 / sig ** 2
     for popt_full, full_cov, cov_ok in candidates:
         resid = y - _safe_eval(model_func, x, popt_full)
-        ss = float(np.sum(resid ** 2))
+        ss = float(np.sum(wts * resid ** 2))
         if not math.isfinite(ss):
             continue
         rank = (not cov_ok, ss)
@@ -385,12 +425,19 @@ def fit_model(model_func, x, y, starts, fixed, param_names=None):
         raise RuntimeError("The fit did not converge. Try other starting values or fix a parameter.")
 
     _, popt_full, full_cov, cov_ok, ss = best
-    ss_tot = float(np.sum((y - y.mean()) ** 2))
+    ym = float(np.sum(wts * y) / np.sum(wts))
+    ss_tot = float(np.sum(wts * (y - ym) ** 2))
     r2 = 1 - ss / ss_tot if ss_tot > 0 else float('nan')
     if not cov_ok:
         full_cov = np.where(np.isfinite(full_cov), full_cov, 0.0)
     result = FitResult(param_names, popt_full, full_cov, fixed, n, dof, ss, r2, cov_ok)
     result.notes = _diagnose(result, free_idx)
+    if limited:
+        at = [param_names[i] for j, i in enumerate(free_idx)
+              if np.isclose(popt_full[i], lo_free[j]) or np.isclose(popt_full[i], hi_free[j])]
+        if at:
+            result.notes.append(f"{', '.join(at)} ended at {'its' if len(at) == 1 else 'their'} limit: the data "
+                                "would rather go beyond it; its standard error and CI are not reliable.")
     return result
 
 
@@ -444,7 +491,12 @@ def curve_band(model_func, xs, res, kind=BAND_CONFIDENCE, level=0.95):
     J = _gradient(model_func, xs, res.popt, res.fixed)
     c = np.einsum('ij,jk,ik->i', J, res.pcov, J)
     if kind == BAND_PREDICTION:
-        c = c + res.ss / res.dof
+        scale = 1.0
+        if res.weighting.startswith("1/Y²"):
+            scale = y ** 2
+        elif res.weighting.startswith("1/Y "):
+            scale = np.abs(y)
+        c = c + res.ss / res.dof * scale
     half = stats.t.ppf((1 + level) / 2, res.dof) * np.sqrt(np.clip(c, 0, None))
     ok = np.isfinite(y) & np.isfinite(half)
     if not ok.any():

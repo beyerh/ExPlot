@@ -228,6 +228,8 @@ def load(path):
                      ("grouped_analysis", "grouped_analysis")):
         if st.get(old):
             stats[new] = st[old]
+    # ExPlot 0.8 corrected across categories by default; 1.0 treats each category on its own by default
+    stats.setdefault("grouped_analysis", "Separate tests per category, corrected across categories")
     if st.get("ttest_alternative"):
         stats["alternative"] = st["ttest_alternative"]
     if _num(st.get("alpha_level")):
