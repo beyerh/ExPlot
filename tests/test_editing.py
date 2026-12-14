@@ -534,22 +534,91 @@ def test_sizes_in_cm_or_inches():
     gp = w.graph_panel
     try:
         lengths.set_unit("in", remember=False)
-        assert gp.width.text() == "1.50 in" and gp.size_unit.currentText() == "in"
+        assert gp.width.text() == "1.50" and gp.size_unit.currentText() == "in"      # the unit: beside it
         assert "cm" in gp.size_inch.text()                  # the other unit beside it
         gp.width.lineEdit().setText("2 in")
         gp.width.interpretText()
         assert abs(gp.width.value() - 5.08) < 1e-6          # stored in cm
         assert abs(gp.state()["width"] - 5.08) < 1e-6
         gp.width.stepBy(1)
-        assert gp.width.text() == "2.05 in"
+        assert gp.width.text() == "2.05"
         gp.height.lineEdit().setText("1,25")               # decimal comma
         gp.height.interpretText()
         assert abs(gp.height.value() - 3.175) < 1e-6
         lengths.set_unit("cm", remember=False)
-        assert gp.width.text() == "5.21 cm" and gp.size_unit.currentText() == "cm"
+        assert gp.width.text() == "5.21" and gp.size_unit.currentText() == "cm"
+        assert w.figure_page.gap.text() == "0.30 cm"          # no unit choice beside it: the unit inside
     finally:
         lengths.set_unit("cm", remember=False)
         _close(w)
+
+
+def test_calculated_column_follows_edits_renames_and_plates():
+    from explot.ui import formula_dialog as fd
+    w = _window("Sample\tFirefly\tRenilla\na\t10\t2\nb\t20\t5\n")
+
+    def answer(name, expr):
+        def run(dlg):
+            dlg.name.setText(name)
+            dlg.expr.setText(expr)
+            return dlg.buttons.button(dlg.buttons.StandardButton.Ok).isEnabled()
+        return run
+    old = fd.FormulaDialog.exec
+    try:
+        fd.FormulaDialog.exec = answer("Ratio", "Firefly / Renilla * 100")
+        w.calculate_column()
+        _settle(w)
+        df = w.book[w.current_sheet]
+        assert df["Ratio"].tolist() == [500.0, 400.0]
+        w.table_model.setData(w.table_model.index(0, 1), "30")            # a value changed: Ratio follows
+        _settle(w)
+        assert w.book[w.current_sheet]["Ratio"].tolist() == [1500.0, 400.0]
+        w.table_model.rename_column(2, "Renilla luc")                     # the formula follows the new name
+        _settle(w)
+        sheet = w.current_sheet
+        assert w.formulas[sheet] == {"Ratio": "Firefly / [Renilla luc] * 100"}
+        assert w.project_state()["formulas"][sheet] == {"Ratio": "Firefly / [Renilla luc] * 100"}
+        # a plate sheet's new data (put_sheet) gets the calculated column too
+        import pandas as pd
+        w.put_sheet(sheet, pd.DataFrame({"Sample": ["a"], "Firefly": [8.0], "Renilla luc": [4.0]}), quiet=True)
+        _settle(w)
+        assert w.book[sheet]["Ratio"].tolist() == [200.0]
+        fd.FormulaDialog.exec = answer("Bad", "Firefly / Nothing")         # unknown column: OK stays off
+        w.calculate_column()
+        assert "Bad" not in w.book[sheet].columns
+    finally:
+        fd.FormulaDialog.exec = old
+    _close(w)
+
+
+def test_untick_second_axis_gives_one_axis():
+    """Unticking the series of the right axis (Format › Second Y axis) leaves one Y axis: an XY graph, and
+    the next guess keeps it."""
+    import pandas as pd
+    from PySide6.QtCore import Qt
+    w = MainWindow()
+    x = [0, 1, 2, 3, 4, 5] * 2
+    df = pd.DataFrame({"Time": x, "Series": ["OD"] * 6 + ["GFP"] * 6,
+                       "Value": [0.1, 0.2, 0.4, 0.8, 1.2, 1.5, 100, 900, 4000, 9000, 20000, 30000]})
+    w.new_sheet(df, "Two scales")
+    app.processEvents()
+    gp = w.graph_panel
+    gp.kind.setCurrentText("XY two Y axes")
+    gp.kind.textActivated.emit("XY two Y axes")
+    w.render()
+    app.processEvents()
+    gp.set_y2_series(["OD", "GFP"])
+    gp.y2_list.item(1).setCheckState(Qt.Checked)
+    w.render()
+    app.processEvents()
+    assert gp._y2_wanted == ["GFP"] and len(w.fig.axes) >= 2
+    gp.y2_list.item(1).setCheckState(Qt.Unchecked)
+    w.render()
+    app.processEvents()
+    assert gp.kind.currentText() == "XY" and w._kind_by_user == "XY"
+    assert len([a for a in w.fig.axes if a.get_visible() and a.has_data()]) == 1
+    w._dirty = False
+    w.close()
 
 
 if __name__ == "__main__":

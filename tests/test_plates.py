@@ -462,7 +462,7 @@ def test_plates_tab_end_to_end():
 
 
 def test_example_plates_open_with_layouts_and_results():
-    """Example data brings three simulated plates, labelled and analysed (sample_data/plates)."""
+    """Example data brings four simulated plates, labelled and analysed (sample_data/plates)."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import QStandardPaths
     from PySide6.QtWidgets import QApplication
@@ -653,6 +653,108 @@ def test_remove_one_field_of_selected_wells():
     w._dirty = False
     pg.plates = []
     w.close()
+
+
+def test_combine_plates_of_experiments_and_seap_per_other_plate():
+    """The plates of several experiments in one sheet (each plate one experiment, or the wells' numbers kept),
+    with the first plate's layout; SEAP (U/L) divided by a read on another plate."""
+    import copy
+    rows = [["Absorbance"], [], ["Well", "Content"] + [f"Raw Data (405) {k + 1}" for k in range(10)],
+            ["", "Time [s]"] + [60 * k for k in range(10)]]
+    for j, w in enumerate(W):
+        rows.append([f"{w[0]}{int(w[1:]):02d}", "Sample X1"] + [0.05 + (0.01 + 0.001 * (j % 12)) * k for k in range(10)])
+    p = readers.parse(rows)
+    p.name = "Day 1"
+    p.layout = {}
+    for j, w in enumerate(W[:24]):
+        p.layout[w] = {"type": "Sample", "sample": "A" if j % 12 < 6 else "B",
+                       "treatment": "on" if j < 12 else "off", "replicate": 1}
+    q = copy.deepcopy(p)
+    q.id, q.name = "day2", "Day 2"
+    q.layout = {w: {"type": "Sample", "sample": "X1"} for w in W}        # a reader's names: replaced
+    s = {"plate": p.id, "read": p.reads[0].name, "metric": "Slope of the linear range", "blank": False,
+         "combine": {"plates": ["day2"], "replicate": "plate"}}
+    sheet, _, notes = A.compute({p.id: p, q.id: q}, s)
+    assert len(sheet) == 48 and list(sheet.columns[:5]) == ["Sample", "Treatment", "Replicate", "Plate", "Well"]
+    assert sorted(sheet["Replicate"].unique()) == [1, 2] and set(sheet["Sample"]) == {"A", "B"}
+    avg = A.compute({p.id: p, q.id: q}, {**s, "average": True})[0]
+    assert len(avg) == 8 and (avg["Wells"] == 6).all()
+    _, _, notes = A.compute({p.id: p, q.id: q}, {**s, "combine": {"plates": ["day2"], "replicate": "wells"}})
+    assert any("on several plates" in n for n in notes)
+    own = A.compute({p.id: p, q.id: q}, {**s, "combine": {"plates": ["day2"], "same_layout": False}})[0]
+    assert "X1" in set(own["Sample"])                                      # each plate's own layout
+    # SEAP (U/L) per luciferase on another plate, matched by well
+    luc = pd.DataFrame({w: [2.0] for w in W}, index=[0.0])
+    lp = Plate("Luc", [Read("Raw Data (Firefly)", luc, "endpoint")])
+    one = A.compute({p.id: p, lp.id: lp}, {**s, "combine": None, "seap": {},
+                                          "ratio": {"plate": lp.id, "read": "Raw Data (Firefly)"}})[0]
+    seap = A.compute({p.id: p}, {**s, "combine": None, "seap": {}})[0]
+    assert one.columns[-1] == "SEAP (U/L) / Firefly (Luc)"
+    assert np.allclose(one.iloc[:, -1].to_numpy(), seap["SEAP (U/L)"].to_numpy() / 2)
+
+
+def test_divide_by_another_plates_own_result():
+    """mCherry / SEAP: the SEAP plate's read as its own analysis gives it (slope in U/L), not with the
+    mCherry plate's settings; the Plates tab passes that analysis on."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QStandardPaths
+    from PySide6.QtWidgets import QApplication
+    QStandardPaths.setTestModeEnabled(True)
+    app = QApplication.instance() or QApplication([])
+    from explot.ui.main_window import MainWindow
+    w = MainWindow()
+    assert w.open_example()
+    pg = w.plates_page
+    seap = pg.plates[3]                                             # light-induced SEAP, U/L
+    mch = Plate("mCherry", [Read("mCherry", pd.DataFrame({x: [5000.0] for x in seap.reads[0].data.columns},
+                                                        index=[0.0]), "endpoint")])
+    mch.layout = {k: dict(v) for k, v in seap.layout.items()}
+    pg.plates.append(mch)
+    pg.analyses[mch.id] = {"read": "mCherry", "blank": False, "ratio": {"plate": seap.id, "read": seap.reads[0].name,
+                                                                        "match": "Same well"}}
+    s = pg.spec(mch)
+    assert s["ratio"]["spec"]["seap"]                                 # the SEAP plate's own analysis
+    sheet = A.compute({q.id: q for q in pg.plates}, s)[0]
+    units = A.compute({q.id: q for q in pg.plates}, pg.spec(seap))[0].set_index("Well")["SEAP (U/L)"]
+    col = sheet.columns[-1]
+    assert col.startswith("mCherry / SEAP (U/L)"), col
+    got = sheet.set_index("Well")[col]
+    assert np.allclose(got.to_numpy(), (5000.0 / units.reindex(got.index)).to_numpy(), equal_nan=True)
+    w._dirty = False
+    pg.plates = []
+    w.close()
+
+
+def test_formula_over_reads_and_other_plates():
+    """Calculate: any formula over this plate's reads (short or full names), SEAP, and other plates' reads as
+    their own analysis gives them; unsafe or unknown names are refused."""
+    import json
+    from pathlib import Path
+    ROOT = Path(__file__).resolve().parent.parent
+    lay = json.loads((ROOT / "sample_data" / "plates" / "layouts.json").read_text())
+    d = readers.load(str(ROOT / "sample_data" / "plates" / "Dual luciferase (MARS).xlsx"))[0]
+    d.layout = lay["Dual luciferase (MARS).xlsx"]["layout"]
+    s = {**lay["Dual luciferase (MARS).xlsx"]["analysis"], "plate": d.id}
+    base = A.compute({d.id: d}, s)[0]                                    # Firefly / Renilla (the ratio)
+    f = A.compute({d.id: d}, {**s, "formula": {"expr": "Firefly / [Raw Data (Renilla)] * 100", "name": "F/R (%)"}})[0]
+    assert f.columns[-1] == "F/R (%)" and np.allclose(f["F/R (%)"], base.iloc[:, -1] * 100)
+    off = A.compute({d.id: d}, {**s, "formula": {"expr": "Firefly * 2", "on": False}})[0]
+    assert off.columns[-1] == base.columns[-1]                           # switched off: the ratio again
+    sp = readers.load(str(ROOT / "sample_data" / "plates" / "Light-induced SEAP (CLARIOstar).xlsx"))[0]
+    sp.layout = lay["Light-induced SEAP (CLARIOstar).xlsx"]["layout"]
+    own = {**lay["Light-induced SEAP (CLARIOstar).xlsx"]["analysis"]}
+    units = A.compute({sp.id: sp}, {**own, "plate": sp.id, "read": sp.reads[0].name})[0].set_index("Well")["SEAP (U/L)"]
+    x = A.compute({d.id: d, sp.id: sp}, {**s, "formula": {"expr": f"Firefly / [{sp.name}: SEAP]",
+                                                          "specs": {sp.id: own}}})[0].set_index("Well")
+    fire = A.compute({d.id: d}, {**s, "ratio": None})[0].set_index("Well").iloc[:, -1]
+    w = [k for k in x.index if k in units.index and units[k] > 0]
+    assert np.allclose(x.loc[w].iloc[:, -1], fire[w] / units[w])
+    for bad in ("__import__('os')", "Firefly.__class__", "Luc / 2"):
+        try:
+            A.compute({d.id: d}, {**s, "formula": {"expr": bad}})
+            raise AssertionError(bad)
+        except ValueError:
+            pass
 
 
 if __name__ == "__main__":

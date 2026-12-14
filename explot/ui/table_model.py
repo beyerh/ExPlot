@@ -52,6 +52,7 @@ class DataFrameModel(QAbstractTableModel):
         self.excluded = frozenset()
         self.undo_stack, self.redo_stack = [], []
         self.pending_rename = None
+        self.formulas = {}          # column -> formula of the calculated columns (kept by the window)
 
     def set_frame(self, df, excluded=()):
         self.beginResetModel()
@@ -116,6 +117,15 @@ class DataFrameModel(QAbstractTableModel):
         return True
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if orientation == Qt.Horizontal and 0 <= section < len(self._df.columns):
+            f = self.formulas.get(str(self._df.columns[section]))
+            if f and role == Qt.ToolTipRole:
+                return f"Calculated: {f}\n(right-click › Calculate a column… to change it)"
+            if f and role == Qt.FontRole:
+                from PySide6.QtGui import QFont
+                font = QFont()
+                font.setItalic(True)
+                return font
         if role != Qt.DisplayRole:
             return None
         if orientation == Qt.Horizontal:
@@ -301,6 +311,8 @@ def _cell(value):
 
 
 class DataTable(QTableView):
+    calculate = Signal(str)         # 'Calculate a column…': the column chosen (a calculated one) or ""
+
     """The data of a sheet: type to change a cell, paste blocks from Excel or Prism, Delete clears.
     Copy (Ctrl+C or right-click) gives tab-separated text that pastes into Excel, Prism or Numbers."""
 
@@ -499,6 +511,9 @@ class DataTable(QTableView):
         a.setEnabled(len(cols) == 1)
         a = menu.addAction(f"Delete column{'s' if len(cols) > 1 else ''}", lambda: m.delete_columns(cols))
         a.setEnabled(bool(cols) and len(cols) < m.columnCount())
+        calc = [str(m.frame().columns[c]) for c in cols if str(m.frame().columns[c]) in m.formulas]
+        menu.addAction("Change the formula…" if calc else "Calculate a column…",
+                       lambda: self.calculate.emit(calc[0] if calc else ""))
         menu.addSeparator()
         menu.addAction("Undo", m.undo).setEnabled(bool(m.undo_stack))
         menu.addAction("Redo", m.redo).setEnabled(bool(m.redo_stack))

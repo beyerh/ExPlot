@@ -9,6 +9,8 @@ the slope of the absorbance of p-nitrophenol (Lambert-Beer).
 The sheet has a row per well (or per sample with its technical replicates averaged): Sample, Treatment,
 Replicate, Well and the value, ready for any graph and test of ExPlot.
 """
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -34,6 +36,8 @@ DEFAULTS = {
     "seap": None,                    # {"epsilon", "path_cm", "total_ul", "sample_ul", "dilution"}
     "average": False,                # technical replicates (same sample, treatment, replicate) averaged
     "include": ["Sample", "Standard", "Control"],
+    "formula": None,                 # {"expr", "name", "match", "specs": {plate id: its own analysis}}
+    "combine": None,                 # {"plates": [ids], "replicate": "plate" | "wells", "same_layout": bool}
     "sheet": "",
 }
 SEAP_DEFAULTS = {"epsilon": 18600.0, "path_cm": 0.5, "total_ul": 200.0, "sample_ul": 80.0, "dilution": 1.0}
@@ -323,8 +327,174 @@ def failed(ok):
     return ok is not None and not (isinstance(ok, float) and np.isnan(ok)) and not bool(ok)
 
 
+COMBINE_REPLICATE = {"plate": "Each plate is one experiment", "wells": "The replicate numbers of the wells"}
+
+
 def compute(plates, s):
-    """(sheet, per-well details, notes) for the analysis ``s`` of ``plates`` ({id: Plate})."""
+    """(sheet, per-well details, notes) for the analysis ``s`` of ``plates`` ({id: Plate}). With
+    s['combine'] the same analysis runs on the plates of other experiments too, and their rows join the
+    sheet (see combined())."""
+    s = spec(s)
+    c = s.get("combine") or {}
+    others = [i for i in (c.get("plates") or []) if i in plates and i != s["plate"]]
+    if others:
+        return combined(plates, s, others, c.get("replicate", "plate"), c.get("same_layout", True))
+    return _compute_one(plates, s)
+
+
+def combined(plates, s, others, replicate="plate", same_layout=True):
+    """The analysis ``s`` of its plate and of the plates ``others`` (other experiments, usually with the same
+    layout and reads), in one sheet with a Plate column. replicate 'plate': each plate is one experiment
+    (Replicate 1, 2, 3 … in the order of the plates; the wells' own numbers are ignored, so all wells of a
+    sample are its technical replicates); 'wells': the wells' replicate numbers are kept (they must differ
+    between the plates). same_layout: every plate has the layout of the first (the usual case; names a
+    reader found, such as MARS's 'X1', are replaced); otherwise each plate's own, and one without a layout
+    uses the first's. Details are those of the first plate."""
+    import copy
+    main = plates[s["plate"]]
+    if not s.get("read") and main.reads:
+        s = {**s, "read": main.reads[0].name}
+    order = [s["plate"]] + [i for i in plates if i in others]          # the first, then the plates' own order
+    frames, notes, details = [], [], None
+    value = None
+    rp = (s.get("ratio") or {}).get("plate")
+    if rp and rp != s["plate"] and rp in plates:
+        notes.append(f"Every plate is divided by the read of '{plates[rp].name}'. To divide each experiment by "
+                     "its own plate, make a sheet for each experiment instead.")
+    for k, pid in enumerate(order, start=1):
+        q = plates[pid]
+        if pid != s["plate"] and main.layout and (same_layout or not q.layout):
+            q = copy.copy(q)
+            q.layout = {w: dict(v) for w, v in main.layout.items()}
+            if not same_layout:
+                notes.append(f"'{plates[pid].name}' has no layout: the layout of '{main.name}' is used.")
+        if q.read(s["read"]) is None:
+            notes.append(f"'{q.name}' has no read '{s['read']}': left out.")
+            continue
+        qs = {**s, "plate": pid, "combine": None, "average": False,
+              "ranges": s.get("ranges") if pid == s["plate"] else {}}
+        if s.get("ratio") and s["ratio"].get("plate") == s["plate"]:
+            qs["ratio"] = {**s["ratio"], "plate": pid}               # 'this plate': each plate's own read
+        try:
+            sheet, det, n = _compute_one({**plates, pid: q}, qs)
+        except ValueError as e:
+            notes.append(f"'{q.name}': {e}")
+            continue
+        if details is None:
+            details = det
+        n = [x for x in n if not (replicate == "plate" and x.startswith("No replicates set"))]
+        notes += [f"{q.name}: {x}" for x in n]
+        if not len(sheet):
+            continue
+        name = sheet.columns[-1]
+        if value is None:
+            value = name
+        elif name != value:
+            notes.append(f"'{q.name}' gives '{name}', not '{value}': left out (another read or result?).")
+            continue
+        sheet = sheet.copy()
+        for col in ("Treatment", "Replicate"):
+            if col not in sheet:
+                sheet[col] = ""
+        if replicate == "plate":
+            sheet["Replicate"] = k
+        sheet["Plate"] = plates[pid].name
+        frames.append(sheet[["Sample", "Treatment", "Replicate", "Plate", "Well", value]])
+    if details is None:
+        details = pd.DataFrame()
+    if not frames:
+        return pd.DataFrame(columns=["Sample", "Treatment", "Replicate", "Plate", "Well"]), details, notes
+    sheet = pd.concat(frames, ignore_index=True)
+    sheet["Replicate"] = sheet["Replicate"].map(lambda v: "" if v is None else str(v).strip())
+    if replicate == "wells":
+        shared = sheet[sheet["Replicate"] != ""].groupby("Replicate")["Plate"].nunique()
+        shared = [r for r, n in shared.items() if n > 1]
+        if shared:
+            notes.append(f"Replicate {', '.join(shared[:5])} is on several plates: if those are different "
+                         "experiments, give them different numbers, or choose 'Each plate is one experiment'.")
+    if s["average"]:
+        g = sheet.groupby(["Sample", "Treatment", "Replicate", "Plate"], sort=False, dropna=False)
+        sheet = g.agg(**{"Well": ("Well", ", ".join), value: (value, "mean"),
+                         "Wells": (value, "count")}).reset_index()
+    if not sheet["Treatment"].astype(str).str.strip().any():
+        sheet = sheet.drop(columns="Treatment")
+    if not sheet["Replicate"].astype(str).str.strip().any():
+        sheet = sheet.drop(columns="Replicate")
+        notes.append("No replicates set: a test counts every well as independent; choose 'Each plate is one "
+                     "experiment' or give the wells their replicate numbers.")
+    else:
+        rep = pd.to_numeric(sheet["Replicate"], errors="coerce")
+        if rep.notna().all():
+            sheet["Replicate"] = rep.astype(int) if (rep == rep.round()).all() else rep
+    return sheet.reset_index(drop=True), details, notes
+
+
+def formula_names(plates, plate):
+    """{name a formula may use: (plate id, read name or SEAP_LABEL)}: the reads of ``plate`` by their short and
+    full names, SEAP for its SEAP activity, and the reads of the other plates as 'Plate: read'."""
+    out = {}
+    for r in plate.reads:
+        out.setdefault(short(r.name), (plate.id, r.name))
+        out.setdefault(r.name, (plate.id, r.name))
+    out.setdefault("SEAP", (plate.id, SEAP_LABEL))
+    out.setdefault(SEAP_LABEL, (plate.id, SEAP_LABEL))
+    for q in plates.values():
+        if q.id == plate.id:
+            continue
+        for r in q.reads:
+            out.setdefault(f"{q.name}: {short(r.name)}", (q.id, r.name))
+            out.setdefault(f"{q.name}: {r.name}", (q.id, r.name))
+        out.setdefault(f"{q.name}: SEAP", (q.id, SEAP_LABEL))
+    return out
+
+
+def _calculated(plates, plate, read, s, value, notes):
+    """(values, name) of s['formula'] for the wells of ``plate``. Each read is taken with the analysis of this
+    plate (metric, range, blank; the hand-set ranges only for the chosen read), or, on another plate, with
+    that plate's own analysis (s['formula']['specs']), matched by the same well or the same sample."""
+    from explot.core import formula as F
+    f = s["formula"]
+    names = formula_names(plates, plate)
+    used = F.names_used(f["expr"], list(names))
+    values = {}
+    for n in used:
+        pid, rname = names[n]
+        q = plates[pid]
+        qs = s if pid == plate.id else spec({**((f.get("specs") or {}).get(pid) or s), "plate": pid,
+                                              "ratio": None, "combine": None, "formula": None})
+        if rname == SEAP_LABEL:
+            src = (q.read(qs["read"]) or (q.reads[0] if q.reads else None)) if pid != plate.id else read
+            if not (qs.get("seap") and src is not None and src.kinetic and qs["metric"] in SLOPES):
+                raise ValueError(f"'{n}' needs SEAP activity switched on for a kinetic read"
+                                 + (f" on '{q.name}'." if pid != plate.id else "."))
+            v = well_values(q, src, {**qs, "ranges": qs["ranges"] if src is read or pid != plate.id else {}})
+            v = pd.Series(seap_units(v["value"].to_numpy(), qs["seap"]), index=v.index)
+        else:
+            r = q.read(rname)
+            v = well_values(q, r, {**qs, "ranges": qs["ranges"] if (r is read or (pid != plate.id and r.name ==
+                                                                                 qs.get("read"))) else {}})["value"]
+        if pid != plate.id and f.get("match", MATCH[0]) == MATCH[1]:
+            lay = q if q.layout else plate
+            by = {}
+            for w, x in v.items():
+                by.setdefault(_key(lay.info(w)), []).append(x)
+            v = pd.Series({w: np.nanmean(by.get(_key(plate.info(w)), [np.nan])) for w in plate.wells()})
+        values[n] = v.reindex(value.index if len(value) else v.index).astype(float)
+    if not values:
+        raise ValueError("The formula uses no read: write a read's name, e.g. Firefly / Renilla.")
+    out = F.evaluate(f["expr"], values)
+    bad = [w for w in out.index[out.isna()] if plate.info(w)["type"] in s["include"]
+           and all(not np.isnan(values[n].get(w, np.nan)) for n in values)]
+    if bad:
+        notes.append(f"The formula gives no number (e.g. division by zero, log of a negative) in {len(bad)} well"
+                     f"{'s' if len(bad) != 1 else ''}: {', '.join(map(str, bad[:8]))}"
+                     f"{' …' if len(bad) > 8 else ''}; left empty.")
+    name = (f.get("name") or "").strip() or re.sub(r"\s+", " ", f["expr"].strip().lstrip("=").strip())
+    return out, name
+
+
+def _compute_one(plates, s):
+    """(sheet, per-well details, notes) for the analysis ``s`` of one plate."""
     s = spec(s)
     notes = []
     plate = plates.get(s["plate"])
@@ -347,13 +517,28 @@ def compute(plates, s):
     elif s["seap"]:
         notes.append("SEAP needs a slope of a kinetic read.")
         name = value_name(read, {**s, "seap": None})
-    ratio = s.get("ratio")
-    if ratio and not s["seap"]:
+    f = s.get("formula") or {}
+    calc = f.get("on", True) is not False and bool((f.get("expr") or "").strip())
+    ratio = s.get("ratio") if not calc else None
+    if calc:
+        value, name = _calculated(plates, plate, read, s, value, notes)
+    if ratio:                       # also SEAP (U/L) per luciferase, fluorescence or cell number
         dp = plates.get(ratio.get("plate")) or plate
         dr = dp.read(ratio.get("read"))
         if dr is None:
             raise ValueError("Choose the read to divide by.")
-        den = well_values(dp, dr, {**s, "ranges": {} if dp is not plate or dr is not read else s["ranges"]})["value"]
+        own = ratio.get("spec") if dp is not plate else None     # the other plate's own analysis
+        if own:
+            ds = spec({**own, "plate": dp.id, "read": dr.name, "ratio": None, "combine": None})
+            den = well_values(dp, dr, ds)["value"]
+            if ds.get("seap") and dr.kinetic and ds["metric"] in SLOPES:
+                den = pd.Series(seap_units(den.to_numpy(), ds["seap"]), index=den.index)
+                bottom = "SEAP (U/L)"
+            else:
+                bottom = short(value_name(dr, {**ds, "seap": None}))
+        else:
+            den = well_values(dp, dr, {**s, "ranges": {} if dp is not plate or dr is not read else s["ranges"]})["value"]
+            bottom = short(dr.name)
         if ratio.get("match", MATCH[0]) == MATCH[1]:
             lay = dp if dp.layout else plate
             by = {}
@@ -368,7 +553,8 @@ def compute(plates, s):
                          f"{'s' if len(bad) != 1 else ''}: {', '.join(map(str, bad[:8]))}"
                          f"{' …' if len(bad) > 8 else ''}; left empty.")
         value = value / den.where(den > 0)
-        name = f"{short(read.name)} / {short(dr.name)}" + (f" ({dp.name})" if dp is not plate else "")
+        top = "SEAP (U/L)" if name == SEAP_LABEL else short(read.name)
+        name = f"{top} / {bottom}" + (f" ({dp.name})" if dp is not plate else "")
     rows = []
     for w in plate.wells():
         info = plate.info(w)

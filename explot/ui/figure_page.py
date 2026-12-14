@@ -96,7 +96,7 @@ class FigurePage(QWidget):
 
         box, form = form_box("Page")
         self.width_preset = combo(["Custom"] + list(L.WIDTHS))
-        self.width = LengthBox(4, 50, 17.8, 0.5)
+        self.width = LengthBox(4, 50, 17.8, 0.5, unit_shown=False)       # the unit choice is beside it
         self.columns = QSpinBox(minimum=1, maximum=6, value=2)
         self.gap = LengthBox(0, 3, 0.3)
         self.gap_v = LengthBox(0, 3, 0.3)

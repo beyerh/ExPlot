@@ -32,6 +32,7 @@ from .. import settings as settings_lib
 from .. import state as state_lib
 from .. import transform
 from ..core import fitting
+from ..core import formula as F
 from ..core import stats as st
 from ..core.dataio import read_delimited
 from .table_model import DataFrameModel
@@ -118,6 +119,7 @@ class MainWindow(QMainWindow):
         self.models, self.builtin_models = model_lib.load_all()
         self.book = {}            # sheet name -> DataFrame
         self.excluded = {}        # sheet name -> {(row, column name)}: values left out (shown grey in the table)
+        self.formulas = {}        # sheet name -> {column: formula}: calculated columns, kept up to date
         self.df = None            # the current sheet as graphs use it: excluded values empty
         self.file_path = None
         self.last_result = None
@@ -467,6 +469,7 @@ class MainWindow(QMainWindow):
         from .table_model import DataTable
         self.table = DataTable()
         self.table.setModel(self.table_model)
+        self.table.calculate.connect(self.calculate_column)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setDefaultSectionSize(22)
         self.tabs.addTab(self.table, "Data table")
@@ -941,6 +944,9 @@ class MainWindow(QMainWindow):
         self._adopt_library(state.get("library"))
         self.graphs = state["sheets"]
         self.excluded = {k: frozenset((r, c) for r, c in v) for k, v in state["excluded"].items() if k in book and v}
+        fo = state.get("formulas")
+        self.formulas = {str(k): {str(c): str(e) for c, e in v.items()} for k, v in fo.items()
+                         if k in book and isinstance(v, dict) and v} if isinstance(fo, dict) else {}
         self.graph_order = list(state["order"])
         self.previews = {k: v for k, v in state["previews"].items() if k in book and isinstance(v, dict)}
         self.draft, self._draft_base = False, None
@@ -1234,6 +1240,18 @@ class MainWindow(QMainWindow):
         if sheet not in self.book:
             return
         df = self.table_model.frame()
+        fo = self.formulas.get(sheet)
+        if fo:
+            ren = self.table_model.pending_rename
+            if ren:
+                old, new = ren
+                fo = {(new if c == old else c): F.rename_in(e, old, new) for c, e in fo.items()}
+            fo = {c: e for c, e in fo.items() if c in [str(x) for x in df.columns]}   # deleted columns
+            new_df, _ = F.apply_columns(df, fo)
+            if not new_df.equals(df):
+                self.table_model._replace(new_df, self.table_model.excluded)
+                df = self.table_model.frame()
+            self._set_formulas(sheet, fo)
         self.book[sheet] = df
         if self.table_model.excluded:
             self.excluded[sheet] = self.table_model.excluded
@@ -1317,6 +1335,8 @@ class MainWindow(QMainWindow):
     def put_sheet(self, name, df, quiet=False):
         """Put ``df`` into sheet ``name`` (made from the Plates tab): new, or its data replaced so that its
         graphs show the new numbers. quiet: stay on the page that is shown. Returns the sheet name."""
+        if self.formulas.get(name):              # its calculated columns follow the new data
+            df = F.apply_columns(df, self.formulas[name])[0]
         if self.book and name in self.book:
             if name == self.current_sheet:
                 had_reps = "Replicate" in self.book[name].columns
@@ -1352,6 +1372,50 @@ class MainWindow(QMainWindow):
                                              "and the analysis (Plates tab).", 10000)
         return made
 
+    def _set_formulas(self, sheet, fo):
+        if fo:
+            self.formulas[sheet] = dict(fo)
+        else:
+            self.formulas.pop(sheet, None)
+        if sheet == self.current_sheet:
+            self.table_model.formulas = dict(fo or {})
+            self.table_model.headerDataChanged.emit(Qt.Horizontal, 0, max(0, self.table_model.columnCount() - 1))
+
+    def calculate_column(self, column=""):
+        """Table › Calculate a column…: a new column (or the formula of ``column`` changed) from the others."""
+        sheet = self.current_sheet
+        if sheet not in (self.book or {}):
+            return
+        from .formula_dialog import FormulaDialog
+        fo = dict(self.formulas.get(sheet) or {})
+        df = self.table_model.frame()
+        dlg = FormulaDialog(df.drop(columns=[c for c in df.columns if str(c) == column]) if column else df,
+                            column, fo.get(column, ""), self)
+        if not dlg.exec():
+            return
+        name, expr = dlg.result_value()
+        if expr is None:
+            fo.pop(column, None)
+            self._set_formulas(sheet, fo)
+            self.mark_dirty()
+            self.statusBar().showMessage(f"'{column}' is no longer calculated; its values stay.", 6000)
+            return
+        if column and name != column:
+            fo = {(name if c == column else c): e for c, e in fo.items()}
+        fo[name] = expr
+        renamed = bool(column and name != column)
+
+        def fn(frame):
+            if renamed:
+                frame = frame.rename(columns={column: name})
+            return F.apply_columns(frame, fo)[0]
+        self._set_formulas(sheet, fo)
+        self.table_model.pending_rename = (column, name) if renamed else None    # graphs follow the new name
+        try:
+            self.table_model.change(fn, f"Column '{name}' calculated: {expr}")
+        finally:
+            self.table_model.pending_rename = None
+
     def import_plates(self):
         self._go_view(4)
         self.plates_page.import_file()
@@ -1385,7 +1449,7 @@ class MainWindow(QMainWindow):
             return
         self.leave_draft()
         self.book = {(new if k == old else k): v for k, v in self.book.items()}
-        for d in (self.graphs, self.previews, self.data_revs, self.excluded):
+        for d in (self.graphs, self.previews, self.data_revs, self.excluded, self.formulas):
             if old in d:
                 d[new] = d.pop(old)
         for lay in self.figure_page.layouts:
@@ -1431,7 +1495,7 @@ class MainWindow(QMainWindow):
         if used:
             self.figure_page.remove_sheet(name)
         del self.book[name]
-        for d in (self.graphs, self.previews, self.data_revs, self.excluded):
+        for d in (self.graphs, self.previews, self.data_revs, self.excluded, self.formulas):
             d.pop(name, None)
         self._loading = True
         self.sheet.removeItem(self.sheet.findText(name))
@@ -1706,6 +1770,7 @@ class MainWindow(QMainWindow):
         self.current_sheet = name
         self.df = self.data(name)
         self.table_model.set_frame(self.book[name], self.excluded.get(name, ()))
+        self.table_model.formulas = dict(self.formulas.get(name) or {})
         self.table.resizeColumnsToContents()
         e = self.graphs.get(name)
         show_graph, self._show_graph = self._show_graph, False
@@ -2284,7 +2349,8 @@ class MainWindow(QMainWindow):
                  "layouts": self.figure_page.state(), "previews": self.previews,
                  "plates": self.plates_page.state(),
                  "excluded": {k: sorted([r, c] for r, c in v) for k, v in self.excluded.items()
-                              if v and k in self.book}}
+                              if v and k in self.book},
+                 "formulas": {k: dict(v) for k, v in self.formulas.items() if v and k in self.book}}
         state["library"] = self._used_library(state)
         return state
 

@@ -790,6 +790,30 @@ class PlatesPage(QWidget):
         f.addRow("Match by", self.a_match)
         v.addWidget(box)
 
+        box, f = form_box("Calculate")
+        self.a_calc = QCheckBox("Calculate the value with a formula")
+        self.a_calc.setToolTip("Any calculation over the reads, e.g. Firefly / Renilla * 100, (Firefly - Renilla) "
+                               "/ Renilla, log2(GFP / mCherry), SEAP / [Other plate: Firefly]. Each read is taken "
+                               "with this analysis (result, range, blank); a read of another plate with that "
+                               "plate's own analysis. Replaces the ratio above.")
+        f.addRow(self.a_calc)
+        self.a_expr = QLineEdit()
+        self.a_expr.setPlaceholderText("e.g. Firefly / Renilla * 100")
+        f.addRow("Formula", self.a_expr)
+        self.a_ename = QLineEdit()
+        self.a_ename.setPlaceholderText("the formula")
+        self.a_ename.setToolTip("The name of the value in the data sheet (its axis title).")
+        f.addRow("Name", self.a_ename)
+        self.a_ematch = combo(A.MATCH)
+        self.a_ematch.setToolTip("Reads of other plates: the well at the same position, or the mean of the wells "
+                                 "with the same sample, treatment and replicate.")
+        f.addRow("Other plates", self.a_ematch)
+        self.a_enames = muted("")
+        self.a_enames.setWordWrap(True)
+        self.a_enames.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        f.addRow(self.a_enames)
+        v.addWidget(box)
+
         box, f = form_box("SEAP activity")
         self.a_seap = QCheckBox("SEAP in U/L from the slope of A405")
         self.a_seap.setToolTip("1 U = 1 µmol p-nitrophenol per minute. U/L = slope (A/min) ÷ (ε · path length) × 10⁶ "
@@ -823,6 +847,27 @@ class PlatesPage(QWidget):
         self.a_std = QCheckBox("Include standards and controls")
         self.a_std.setChecked(True)
         f.addRow(self.a_std)
+        self.a_comb = QCheckBox("Combine with the plates of other experiments")
+        self.a_comb.setToolTip("The same analysis on the plates ticked below (e.g. the same layout measured on "
+                               "other days), all in one sheet with a Plate column: n is then the number of "
+                               "experiments. A plate without a layout uses the layout of this one.")
+        f.addRow(self.a_comb)
+        self.a_cplates = QListWidget()
+        self.a_cplates.setMaximumHeight(110)
+        self.a_cplates.setToolTip("The plates of the other experiments: tick them. The order of the plates (left) "
+                                  "numbers the experiments.")
+        f.addRow(self.a_cplates)
+        self.a_csame = QCheckBox("Same layout on every plate")
+        self.a_csame.setChecked(True)
+        self.a_csame.setToolTip("On: the ticked plates use the layout of this one (sample, treatment, blanks), the "
+                                "usual case. Off: each plate its own layout (label it on that plate).")
+        f.addRow(self.a_csame)
+        self.a_crep = combo(list(A.COMBINE_REPLICATE.values()))
+        self.a_crep.setToolTip("Each plate is one experiment: replicate 1, 2, 3 … for this plate and the ticked ones "
+                               "(in their order); all wells of a sample on a plate are its technical replicates. "
+                               "The replicate numbers of the wells: when each plate already holds several "
+                               "experiments, numbered differently on each plate.")
+        f.addRow("Replicate", self.a_crep)
         self.a_sheet = QLineEdit()
         self.a_sheet.setPlaceholderText("name of the sheet")
         f.addRow("Sheet", self.a_sheet)
@@ -838,25 +883,31 @@ class PlatesPage(QWidget):
         f.addRow(self.notes)
         v.addWidget(box)
         v.addStretch(1)
-        for wdg in (self.a_metric, self.a_range, self.a_match, self.a_rread, self.a_window):
+        for wdg in (self.a_metric, self.a_range, self.a_match, self.a_rread, self.a_window, self.a_crep):
             wdg.currentTextChanged.connect(self._spec_changed)
+        self.a_cplates.itemChanged.connect(self._spec_changed)
         self.a_rplate.currentIndexChanged.connect(self._spec_changed)
         for wdg in (self.a_cycle, self.a_from, self.a_to, self.a_wfrom, self.a_wto, self.a_change, self.a_low, self.a_points, self.a_eps, self.a_path,
                     self.a_total, self.a_sample, self.a_dil):
             wdg.valueChanged.connect(self._spec_changed)
-        for wdg in (self.a_blank, self.a_ratio, self.a_seap, self.a_avg, self.a_std, self.a_auto):
+        for wdg in (self.a_blank, self.a_ratio, self.a_seap, self.a_avg, self.a_std, self.a_auto, self.a_comb,
+                    self.a_csame, self.a_calc):
             wdg.toggled.connect(self._spec_changed)
         self.a_cap.editingFinished.connect(self._spec_changed)
+        self.a_expr.editingFinished.connect(self._spec_changed)
+        self.a_ename.editingFinished.connect(self._spec_changed)
+        self.a_ematch.currentTextChanged.connect(self._spec_changed)
         self.a_sheet.editingFinished.connect(self._spec_changed)
         # every field as wide as the panel: the same right edge, and long read names (Raw Data (Firefly)) shown
         for wdg in (self.a_read, self.a_metric, self.a_range, self.a_rplate, self.a_rread, self.a_match,
-                    self.a_window):
+                    self.a_window, self.a_ematch):
             wdg.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             wdg.setMinimumContentsLength(8)
         for wdg in (self.a_read, self.a_metric, self.a_range, self.a_rplate, self.a_rread, self.a_match, self.a_cycle,
                     self.a_window, self.a_wfrom, self.a_wto,
                     self.a_from, self.a_to, self.a_change, self.a_low, self.a_points, self.a_eps, self.a_path,
-                    self.a_total, self.a_sample, self.a_dil, self.a_cap, self.a_sheet):
+                    self.a_total, self.a_sample, self.a_dil, self.a_cap, self.a_sheet, self.a_expr, self.a_ename,
+                    self.a_ematch):
             wdg.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         # one label width for all sections, so that their fields start at the same place
         from PySide6.QtWidgets import QFormLayout
@@ -896,7 +947,21 @@ class PlatesPage(QWidget):
         if not s.get("read") or plate.read(s["read"]) is None:
             s["read"] = plate.reads[0].name if plate.reads else None
         s["plate"] = plate.id
-        return A.spec(s)
+        out = A.spec(s)
+        r = out.get("ratio")
+        other = next((q for q in self.plates if r and q.id == r.get("plate") and q.id != plate.id), None)
+        if other is not None and other.id in self.analyses:
+            # divided by a read of another plate: that read as the other plate's own analysis gives it (its
+            # result, range, blank, SEAP units), not with this plate's settings
+            own = {k: v for k, v in self.analyses[other.id].items() if k not in ("ratio", "combine", "sheet")}
+            out["ratio"] = {**r, "spec": own}
+        fo = out.get("formula")
+        if fo and fo.get("expr"):
+            specs = {q.id: {k: v for k, v in self.analyses[q.id].items()
+                            if k not in ("ratio", "combine", "sheet", "formula")}
+                     for q in self.plates if q.id != plate.id and q.id in self.analyses}
+            out["formula"] = {**fo, "specs": specs}
+        return out
 
     def _edited(self, recompute=True):
         self.changed.emit()
@@ -1403,6 +1468,11 @@ class PlatesPage(QWidget):
             self._fill_ratio_reads()
             self.a_rread.setCurrentText(r.get("read") or "")
             self.a_match.setCurrentText(r.get("match", A.MATCH[0]))
+        fo = s.get("formula") or {}
+        self.a_calc.setChecked(bool(fo.get("on", bool(fo.get("expr")))))
+        self.a_expr.setText(fo.get("expr") or "")
+        self.a_ename.setText(fo.get("name") or "")
+        self.a_ematch.setCurrentText(fo.get("match", A.MATCH[0]))
         sp = s.get("seap")
         self.a_seap.setChecked(bool(sp))
         sp = {**A.SEAP_DEFAULTS, **(sp or {})}
@@ -1412,6 +1482,22 @@ class PlatesPage(QWidget):
         self.a_sample.setValue(sp["sample_ul"])
         self.a_dil.setValue(sp["dilution"])
         self.a_avg.setChecked(bool(s["average"]))
+        comb = s.get("combine") or {}
+        self.a_comb.setChecked(bool(comb.get("plates")))
+        self.a_cplates.blockSignals(True)
+        self.a_cplates.clear()
+        cur = self.current
+        for q in self.plates:
+            if cur is not None and q.id == cur.id:
+                continue
+            it = QListWidgetItem(q.name)
+            it.setData(Qt.UserRole, q.id)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if q.id in (comb.get("plates") or []) else Qt.Unchecked)
+            self.a_cplates.addItem(it)
+        self.a_cplates.blockSignals(False)
+        self.a_csame.setChecked(comb.get("same_layout", True) is not False)
+        self.a_crep.setCurrentText(A.COMBINE_REPLICATE.get(comb.get("replicate", "plate"), A.COMBINE_REPLICATE["plate"]))
         self.a_std.setChecked("Standard" in s["include"])
         self.a_sheet.setText(s.get("sheet") or "")
         self.a_auto.setChecked(s.get("auto", True) is not False)
@@ -1465,6 +1551,17 @@ class PlatesPage(QWidget):
                           "match": self.a_match.currentText()}
         else:
             s["ratio"] = None
+        expr = self.a_expr.text().strip()
+        s["formula"] = ({"expr": expr, "on": self.a_calc.isChecked(),
+                         "name": self.a_ename.text().strip(), "match": self.a_ematch.currentText()}
+                        if (expr or self.a_calc.isChecked()) else None)
+        ticked = [self.a_cplates.item(i).data(Qt.UserRole) for i in range(self.a_cplates.count())
+                  if self.a_cplates.item(i).checkState() == Qt.Checked]
+        s["combine"] = ({"plates": ticked, "replicate": next(k for k, v in A.COMBINE_REPLICATE.items()
+                                                             if v == self.a_crep.currentText()),
+                         "same_layout": self.a_csame.isChecked()}
+                        if self.a_comb.isChecked() and ticked else
+                        ({"plates": [], "replicate": "plate"} if self.a_comb.isChecked() else None))
         s["seap"] = {"epsilon": self.a_eps.value(), "path_cm": self.a_path.value(), "total_ul": self.a_total.value(),
                      "sample_ul": self.a_sample.value(), "dilution": self.a_dil.value()} \
             if self.a_seap.isChecked() else None
@@ -1483,6 +1580,14 @@ class PlatesPage(QWidget):
         self.a_from.setEnabled(fixed)
         self.a_to.setEnabled(fixed)
         self.a_points.setEnabled(slope)
+        many = len(self.plates) > 1
+        self.a_comb.setEnabled(many)
+        self.a_cplates.setVisible(self.a_comb.isChecked())
+        self.a_csame.setVisible(self.a_comb.isChecked())
+        self.a_crep.setEnabled(self.a_comb.isChecked())
+        lab = self.a_crep.parentWidget().layout().labelForField(self.a_crep) if self.a_crep.parentWidget() else None
+        for wdg in [self.a_crep] + ([lab] if lab is not None else []):
+            wdg.setVisible(self.a_comb.isChecked())
         windowed = kin and self.a_metric.currentText() in A.WINDOWED
         self.a_window.setEnabled(windowed)
         self.a_wfrom.setEnabled(windowed and self.a_window.currentIndex() == 1)
@@ -1496,8 +1601,28 @@ class PlatesPage(QWidget):
         seap = slope and self.a_seap.isChecked()
         for wdg in (self.a_eps, self.a_path, self.a_total, self.a_sample, self.a_dil):
             wdg.setEnabled(seap)
-        self.a_ratio.setEnabled(not seap)
-        rat = self.a_ratio.isChecked() and not seap
+        calc = self.a_calc.isChecked()
+        self.a_ratio.setEnabled(not calc)
+        rat = self.a_ratio.isChecked() and not calc
+        for wdg in (self.a_expr, self.a_ename, self.a_ematch):
+            wdg.setEnabled(calc)
+        if calc and p is not None:
+            names = A.formula_names({q.id: q for q in self.plates}, p)
+            mine = [n for n, (pid, r) in names.items() if pid == p.id and r != A.SEAP_LABEL and n == A.short(r)]
+            if self.a_seap.isChecked() and self.a_seap.isEnabled():
+                mine.append("SEAP")
+            other = [n for n, (pid, r) in names.items() if pid != p.id and r != A.SEAP_LABEL
+                     and n.endswith(": " + A.short(r))]
+            other += [n for n, (pid, r) in names.items() if pid != p.id and r == A.SEAP_LABEL
+                      and n.endswith(": SEAP") and (self.analyses.get(pid) or {}).get("seap")]
+            txt = "Reads: " + ", ".join(n if n.isidentifier() else f"[{n}]" for n in mine)
+            if other:
+                txt += "<br>Other plates: " + ", ".join(f"[{html.escape(n)}]" for n in other[:12]) + \
+                       (" …" if len(other) > 12 else "")
+            txt += ("<br>Names with spaces or brackets in [ ]. + − * / ** ( ), log, log2, log10, sqrt, exp, abs, "
+                    "min, max.")
+            self.a_enames.setText(txt)
+        self.a_enames.setVisible(calc)
         for wdg in (self.a_rplate, self.a_rread, self.a_match):
             wdg.setEnabled(rat)
         book = getattr(self.host, "book", None) or {}
@@ -1564,12 +1689,35 @@ class PlatesPage(QWidget):
             if s.get("auto", True) is not False and s.get("sheet") and s["sheet"] in (getattr(self.host, "book", None)
                                                                                      or {}) and n:
                 self.host.put_sheet(s["sheet"], sheet, quiet=True)
+            self._update_combined(p.id)
         except Exception as e:  # noqa: BLE001
             self.view.values = self.view.details = None
             self.notes.setText(f"<span style='color:#c0392b'>{html.escape(str(e))}</span>")
         self.view.update()
         self._show_curves()
         self._update_enabled()
+
+    def _update_combined(self, pid):
+        """Sheets that combine this plate with others, or divide by one of its reads (made on another plate),
+        follow its changes too."""
+        book = getattr(self.host, "book", None) or {}
+        plates = {q.id: q for q in self.plates}
+        for qid, s in self.analyses.items():
+            c = s.get("combine") or {}
+            fo = s.get("formula") or {}
+            uses = (pid in (c.get("plates") or []) or (s.get("ratio") or {}).get("plate") == pid
+                    or (fo.get("on", True) is not False and fo.get("expr") and pid in plates
+                        and f"{plates[pid].name}:".lower() in fo["expr"].lower()))
+            if qid == pid or qid not in plates or not uses:
+                continue
+            if s.get("auto", True) is False or not s.get("sheet") or s["sheet"] not in book:
+                continue
+            try:
+                sheet = A.compute(plates, self.spec(plates[qid]))[0]
+            except Exception:          # noqa: BLE001  shown when that plate is opened
+                continue
+            if len(sheet):
+                self.host.put_sheet(s["sheet"], sheet, quiet=True)
 
     def _show_curves(self):
         p = self.current

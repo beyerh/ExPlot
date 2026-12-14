@@ -1150,7 +1150,8 @@ class GraphPanel(QWidget):
         self.y2_box, form = form_box("Second Y axis (right)", collapsed=True)
         self.y2_list = QListWidget()
         self.y2_list.setMaximumHeight(96)
-        self.y2_list.setToolTip("Tick the series drawn on the right axis (none ticked: the last one).")
+        self.y2_list.setToolTip("Tick the series drawn on the right axis. Untick them all for one Y axis (the "
+                                "graph type becomes XY).")
         self._y2_wanted = []
         self.legend_pos = []          # set by dragging the legend on the graph
         y2_field = LabelField("series name", "Right Y-axis label", True, look)
@@ -1390,8 +1391,8 @@ class GraphPanel(QWidget):
         self.font_size = QDoubleSpinBox(minimum=5, maximum=24, singleStep=0.5, value=10, suffix=" pt")
         self.size_preset = combo(["Custom"] + list(P.SIZE_PRESETS))
         from . import lengths
-        self.width = lengths.LengthBox(1, 30, P.DEFAULT_SIZE_CM)
-        self.height = lengths.LengthBox(1, 30, P.DEFAULT_SIZE_CM)
+        self.width = lengths.LengthBox(1, 30, P.DEFAULT_SIZE_CM, unit_shown=False)    # the unit: beside them
+        self.height = lengths.LengthBox(1, 30, P.DEFAULT_SIZE_CM, unit_shown=False)
         self.size_preset.setCurrentIndex(1)
         size = QHBoxLayout()
         size.addWidget(self.width)
@@ -1645,8 +1646,14 @@ class GraphPanel(QWidget):
         self.y2_list.blockSignals(False)
 
     def _y2_changed(self, *_):
+        had = bool(self._y2_wanted)
         self._y2_wanted = [self.y2_list.item(i).text() for i in range(self.y2_list.count())
                            if self.y2_list.item(i).checkState() == Qt.Checked]
+        if had and not self._y2_wanted and self.kind.currentText() == "XY two Y axes":
+            # nothing on the right axis any more: one Y axis, i.e. an XY graph (as if chosen by hand)
+            self.kind.setCurrentText("XY")
+            self.kind.textActivated.emit("XY")
+            return
         self._changed()
 
     def spec_kwargs(self, cm):

@@ -203,6 +203,24 @@ becomes the groups and replicate the replicate. The tests are the same either wa
 
 The sheet stays linked: change the layout, and the sheet and its graphs follow.
 
+**Several plates:**
+- **Experiments on separate plates** (the same layout measured on other days): tick *Combine with the
+  plates of other experiments* and the other plates. Each plate becomes one experiment (replicate 1, 2,
+  3 …) in one sheet with a Plate column, so n is the number of experiments. *Same layout on every plate*
+  uses this plate's labels for all of them.
+- **Normalising by a read on another plate** (SEAP or a reporter on one plate; luciferase, fluorescence or
+  cell number on another): under Ratio, choose that plate and read, matched by the same well or the same
+  sample. It works either way round: SEAP in U/L divided by luciferase, or mCherry divided by SEAP. The
+  other plate's read is taken as that plate's own analysis gives it (its result, range, blank, SEAP units).
+  Ratios are fold changes: in Statistics, *Compare on a log scale* tests them as such, and
+  Format › Data › Normalise expresses them relative to the control of each experiment.
+- **Any other calculation:** under Calculate, write a formula over the reads, for example
+  `Firefly / Renilla * 100`, `(GFP - mCherry) / mCherry`, `log2(Firefly / Renilla)` or
+  `SEAP / [Other plate: Firefly]`. The panel lists the names you can use; names with spaces or brackets go
+  in `[ ]`. It replaces the ratio, and the formula and a name for the value are kept with the plate.
+- The same works in any data sheet: right-click the table › **Calculate a column…**. The column follows
+  changes of the columns it uses, also when a plate updates the sheet; its name is shown in italics.
+
 The tests compare the experiment means as independent groups. If the conditions of one experiment were done
 together (the same day, culture or transfection), **Use paired tests** in Results compares them within each
 experiment instead.

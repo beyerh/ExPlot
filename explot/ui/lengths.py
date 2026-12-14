@@ -75,10 +75,12 @@ def unit_combo():
 
 
 class LengthBox(QDoubleSpinBox):
-    """A length in cm, shown and typed in the app's unit. step: in cm (inches step by about the same)."""
+    """A length in cm, shown and typed in the app's unit. step: in cm (inches step by about the same).
+    unit_shown False: no ' cm' / ' in' in the field, for one with a unit choice (unit_combo) beside it."""
 
-    def __init__(self, minimum, maximum, value, step=0.1, parent=None):
+    def __init__(self, minimum, maximum, value, step=0.1, parent=None, unit_shown=True):
         super().__init__(parent)
+        self._unit_shown = unit_shown
         self.setDecimals(4)                       # 1.55 in = 3.937 cm is kept exactly
         self.setRange(minimum, maximum)
         self._step = step
@@ -90,18 +92,25 @@ class LengthBox(QDoubleSpinBox):
         inch = unit() == "in"
         self.setSingleStep(round(self._step / CM_PER_INCH * 20) / 20 * CM_PER_INCH or 0.05 * CM_PER_INCH
                            if inch else self._step)
-        self.setSuffix(" in" if inch else " cm")      # also redraws the text
+        self.setSuffix((" in" if inch else " cm") if self._unit_shown else "")   # also redraws the text
+
+    def _number(self, text):
+        """The number of ``text``: the suffix, or a unit typed by hand ('2 in'), left out; decimal comma."""
+        t = (text.replace(self.suffix(), "") if self.suffix() else text).strip()
+        for u in UNITS:
+            if t.endswith(u):
+                t = t[: -len(u)].strip()
+        return t.replace(",", ".")
 
     def textFromValue(self, v):
         return f"{v / CM_PER_INCH:.2f}" if unit() == "in" else f"{v:.2f}"
 
     def valueFromText(self, text):
-        t = text.replace(self.suffix(), "").strip().replace(",", ".")
-        x = float(t)
+        x = float(self._number(text))
         return x * CM_PER_INCH if unit() == "in" else x
 
     def validate(self, text, pos):
-        t = text.replace(self.suffix(), "").strip().replace(",", ".")
+        t = self._number(text)
         if t in ("", ".", "-"):
             return QValidator.Intermediate, text, pos
         try:
