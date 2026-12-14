@@ -12,7 +12,10 @@ Replicate, Well and the value, ready for any graph and test of ExPlot.
 import numpy as np
 import pandas as pd
 
-METRICS = ["Slope of the linear range", "Steepest slope", "Area under the curve", "Last value"]
+METRICS = ["Slope of the linear range", "Steepest slope", "Area under the curve", "Last value",
+           "Maximum (peak)", "Mean of the readings", "Time to peak"]
+SLOPES = METRICS[:2]
+WINDOWED = METRICS[2:]               # use the readings within the time window (the whole read without one)
 ENDPOINT = "Value"
 MATCH = ["Same well", "Same sample"]
 SEAP_LABEL = "SEAP (U/L)"
@@ -21,6 +24,7 @@ DEFAULTS = {
     "plate": None, "read": None, "metric": METRICS[0],
     "minutes_per_cycle": 1.0,        # when the reader gave cycle numbers only
     "range": "auto",                 # 'auto' (per well) or [from, to] in minutes, for all wells
+    "window": None,                  # [from, to] in minutes: the readings for AUC, last, maximum, mean, time to peak
     "ranges": {},                    # well -> [from, to]: set for one well (dragged on its curve)
     "max_change": 0.10, "min_points": 5,   # linear: slope changes by at most 10 %
     "low_signal": 0.05,              # wells that rise by less than this part of the plate's largest rise: all readings
@@ -256,12 +260,26 @@ def well_values(plate, read, s):
         elif metric == METRICS[1]:
             info = steepest(t, y, s["min_points"]) or {}
             value = info.get("slope", np.nan)
-        elif metric == METRICS[2]:
-            ok = np.isfinite(y)
-            value = float(np.trapezoid(y[ok], t[ok])) if ok.sum() > 1 else np.nan
         else:
             ok = np.isfinite(y)
-            value = float(y[ok][-1]) if ok.any() else np.nan
+            win = s.get("window")
+            if win:
+                ok &= (t >= float(win[0]) - 1e-9) & (t <= float(win[1]) + 1e-9)
+            tt, yy = t[ok], y[ok]
+            if not len(yy):
+                value = np.nan
+            elif metric == METRICS[2]:
+                value = float(np.trapezoid(yy, tt)) if len(yy) > 1 else np.nan
+            elif metric == METRICS[4]:
+                value = float(yy.max())
+            elif metric == METRICS[5]:
+                value = float(yy.mean())
+            elif metric == METRICS[6]:
+                value = float(tt[int(np.argmax(yy))])
+            else:
+                value = float(yy[-1])
+            if len(tt):
+                info = {"t0": float(tt[0]), "t1": float(tt[-1])}       # the readings used (shown on the curves)
         rows[w] = {"value": value, **{k: info.get(k) for k in ("t0", "t1", "slope", "intercept", "r2", "ok")}}
     out = pd.DataFrame.from_dict(rows, orient="index")
     out.index.name = "Well"
@@ -281,10 +299,19 @@ def seap_units(slope, p):
 def value_name(read, s):
     if s.get("seap"):
         return SEAP_LABEL
+    n = short(read.name)
     if not read.kinetic:
-        return read.name
-    return {METRICS[0]: f"{read.name} slope (per min)", METRICS[1]: f"{read.name} steepest slope (per min)",
-            METRICS[2]: f"{read.name} AUC", METRICS[3]: read.name}[s["metric"]]
+        return n
+    return {METRICS[0]: f"{n} slope (per min)", METRICS[1]: f"{n} steepest slope (per min)",
+            METRICS[2]: f"{n} AUC", METRICS[3]: n, METRICS[4]: f"{n} maximum", METRICS[5]: f"{n} mean",
+            METRICS[6]: f"{n} time to peak (min)"}[s["metric"]]
+
+
+def short(name):
+    """A read's name for a column and an axis: 'Raw Data (Firefly)' (BMG MARS) is 'Firefly'."""
+    import re
+    m = re.fullmatch(r"\s*raw data\s*\((.+)\)\s*", str(name), flags=re.I)
+    return m.group(1).strip() if m else name
 
 
 def _key(info):
@@ -334,13 +361,14 @@ def compute(plates, s):
                 by.setdefault(_key(lay.info(w)), []).append(v)
             den = pd.Series({w: np.nanmean(by.get(_key(plate.info(w)), [np.nan])) for w in value.index})
         den = den.reindex(value.index)
-        bad = den.index[~(den > 0)]                          # zero, negative (after the blank) or missing
+        bad = [w for w in den.index[~(den > 0)]            # zero, negative (after the blank) or missing,
+               if plate.info(w)["type"] in s["include"]]     # in the wells of the sheet (not the blanks)
         if len(bad):
             notes.append(f"Divided by zero, a negative value (after the blank) or nothing in {len(bad)} well"
                          f"{'s' if len(bad) != 1 else ''}: {', '.join(map(str, bad[:8]))}"
                          f"{' …' if len(bad) > 8 else ''}; left empty.")
         value = value / den.where(den > 0)
-        name = f"{read.name} / {dr.name}" + (f" ({dp.name})" if dp is not plate else "")
+        name = f"{short(read.name)} / {short(dr.name)}" + (f" ({dp.name})" if dp is not plate else "")
     rows = []
     for w in plate.wells():
         info = plate.info(w)
@@ -363,7 +391,7 @@ def compute(plates, s):
             notes.append("No replicates set: a test counts every " + ("sample" if s["average"] else "well") +
                          " as independent. Wells of one sample on one plate are technical replicates, not n; "
                          "for n, give each independent experiment (or culture, or transfection) its replicate "
-                         "number in Layout, or analyse the plates of the experiments together.")
+                         "number in Layout.")
     for col in ("Treatment", "Replicate"):
         if col in sheet and not sheet[col].astype(str).str.strip().any():
             sheet = sheet.drop(columns=col)

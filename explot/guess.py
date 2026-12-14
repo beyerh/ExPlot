@@ -24,6 +24,9 @@ ERROR_WORDS = re.compile(r"(?i)^\s*(sd|s\.d\.|sem|s\.e\.m\.|se|std|stdev|st\.? ?
 N_WORDS = re.compile(r"(?i)^\s*(n|count|replicates|wells|n \(.*\))\s*$")
 CT_WORDS = re.compile(r"(?i)^\s*(ct|cq|c\(t\)|ct mean|cq mean|cт)\s*$")
 TARGET_WORDS = re.compile(r"(?i)\b(target|gene|detector|primer|assay)\b")
+# experiments, runs, plates (not subjects such as donors or animals, whose values are joined by lines)
+EXPERIMENT_WORDS = re.compile(r"(?i)\b(rep|replicate|replicates|experiment|exp|batch|run|day|biological|"
+                              r"culture|plate|independent)\b|^(rep|exp)[ _]?\d*$")
 SAMPLE_WORDS = re.compile(r"(?i)\b(sample|sample name|well name)\b")
 
 
@@ -77,7 +80,7 @@ def guess(df):
     for c in list(numeric):
         v = pd.to_numeric(df[c], errors="coerce").dropna()
         if (REPLICATE_WORDS.search(str(c)) and len(numeric) > 1 and len(v) and np.allclose(v, np.round(v))
-                and 2 <= v.nunique() <= max(2, n // 2)):
+                and v.nunique() <= max(2, n // 2)):          # one experiment (all 1) too
             numeric.remove(c)
     text = [c for c in cols if c not in numeric]
     binary = [c for c in numeric if _is_binary(df[c])]
@@ -228,7 +231,14 @@ def guess(df):
     if len(values) > 1:                     # a count of wells or animals beside the values is not one of them
         values = [c for c in values if not N_WORDS.search(str(c))] or values
     ys = values if not group else values[:1]   # several value columns without groups: side by side
-    out.update(kind="Scatter dot" if subject else "Bar", x=x, y=ys or numeric[:1], group=group,
+    kind = "Scatter dot" if subject else "Bar"
+    if subject and EXPERIMENT_WORDS.search(str(subject)) and not out["design"]:
+        keys = [c for c in (x, group, subject) if c]
+        if not df.dropna(subset=keys).duplicated(keys).any() or "Well" in df.columns:
+            # one value per experiment and condition, or wells of a plate (technical replicates): bars of the
+            # experiment means
+            kind = "Bar"
+    out.update(kind=kind, x=x, y=ys or numeric[:1], group=group,
                replicate=subject, why=(f"the same {subject} at every {x}, in groups of {group}"
                                        if out["design"] else f"replicates or subjects in '{subject}'" if subject
                                        else "categories"))

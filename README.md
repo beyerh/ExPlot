@@ -65,8 +65,8 @@ first graph, graph types, statistics and the Test wizard, replicates, curve fitt
 figures.
 
 1. **Open** a data file (`.xlsx`, `.xls`, `.csv`, `.tsv`, `.txt`), or drag it onto the window. To try
-   ExPlot first, click **Example data**: it has a sheet for every kind of graph, and three example
-   plates (SEAP, dual luciferase, NanoLuc) on the Plates tab. Or click **New
+   ExPlot first, click **Example data**: it has a sheet for every kind of graph, and four example
+   plates (SEAP, dual luciferase, NanoLuc, light-induced SEAP) on the Plates tab. Or click **New
    table** and type your data, or paste cells copied in Excel, Prism or Numbers (Ctrl+V): the first
    row becomes the column names when it holds text, and decimal commas are read. File › New sheet
    from clipboard (Ctrl+Shift+V) does both in one step.

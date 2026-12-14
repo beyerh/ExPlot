@@ -634,6 +634,8 @@ class MainWindow(QMainWindow):
         self.graph_panel = gp = GraphPanel(plotting)
         gp.changed.connect(self.schedule)
         gp.kind.currentTextChanged.connect(self._update_visibility)
+        self._kind_by_user = None           # a graph type picked by hand (not a guess): new sheets keep it
+        gp.kind.textActivated.connect(lambda k: setattr(self, "_kind_by_user", k))
         # shortcuts used elsewhere in the window
         self.kind, self.log_x, self.log_y, self.xy_display = gp.kind, gp.log_x, gp.log_y, gp.xy_display
         inner = gp
@@ -1079,9 +1081,13 @@ class MainWindow(QMainWindow):
         return self.full_state()
 
     def _guess_tests(self):
-        """Paired or independent tests from what the data show: when every subject of a column has one value
-        in each group, the groups are the same subjects measured repeatedly (paired); otherwise the tests
-        are for independent groups (never carried over from another sheet)."""
+        """Paired or independent tests from what the data show: when every subject of a column (donors,
+        animals, patients) has one value in each group, the groups are the same subjects measured repeatedly
+        (paired). Experiments (Replicate, Experiment, Day …) in every group are not paired by default: the
+        numbers alone do not say that the groups of one experiment were done together, so the tests are for
+        independent groups and Results offers the paired tests (as Prism, where matching is declared). Never
+        carried over from another sheet."""
+        from ..guess import EXPERIMENT_WORDS
         if self.kind.currentText() not in plotting.CATEGORICAL:
             self.tests_guess = getattr(self, "guess_tip", "")
             return
@@ -1096,7 +1102,8 @@ class MainWindow(QMainWindow):
             self.stats_panel.apply({"grouped_analysis": st.GROUPED_TWO_WAY_RM})
             self.tests_guess = (f"two-way repeated measures: the same {self.rep_col.currentText()} at every "
                                 f"{self.x_col.currentText()}")
-        elif dz is not None and dz.kind == "subject":
+        elif dz is not None and dz.kind == "subject" and not EXPERIMENT_WORDS.search(str(dz.column)):
+            # the same subjects (donors, animals) in every group: paired
             self._loading = True
             if self.rep_col.findText(dz.column) >= 0:
                 self.rep_col.setCurrentText(dz.column)
@@ -1104,8 +1111,20 @@ class MainWindow(QMainWindow):
             if not paired_now:
                 self.stats_panel.apply({"test_type": advice.PAIRED_T, "anova_type": advice.RM_ANOVA,
                                         "posthoc_type": st.PAIRED_POSTHOC})
-            self.tests_guess = (f"paired tests: every {dz.column} has one value in each group "
-                                f"({dz.units} subjects)")
+            self.tests_guess = (f"paired tests: each of the {dz.units} subjects in '{dz.column}' has one value in "
+                                "every group, so the groups are compared within each of them")
+        elif dz is not None and (dz.kind == "subject" or (dz.kind == "replicate" and dz.chosen)):
+            # experiments: n is the number of experiments; independent tests unless the user declares matching
+            self._loading = True
+            if self.rep_col.findText(dz.column) >= 0:
+                self.rep_col.setCurrentText(dz.column)
+            self._loading = False
+            if paired_now:
+                self.stats_panel.apply({"test_type": advice.WELCH_T, "anova_type": advice.WELCH_ANOVA,
+                                        "posthoc_type": "Dunnett's T3"})
+            self.tests_guess = (f"tests for independent groups, n = the {dz.units} experiments in '{dz.column}'"
+                                + ("; Results offers paired tests if the groups of one experiment were done "
+                                   "together" if dz.in_every_group else ""))
         elif paired_now:
             self.stats_panel.apply({"test_type": advice.WELCH_T, "anova_type": advice.WELCH_ANOVA,
                                     "posthoc_type": "Dunnett's T3"})
@@ -1300,7 +1319,20 @@ class MainWindow(QMainWindow):
         graphs show the new numbers. quiet: stay on the page that is shown. Returns the sheet name."""
         if self.book and name in self.book:
             if name == self.current_sheet:
+                had_reps = "Replicate" in self.book[name].columns
                 self.table_model.change(lambda _df: df.copy(), "Data of the plate updated", moved=lambda _ex: set())
+                # the layout changed (e.g. replicate numbers set or removed): paired or independent tests anew,
+                # never paired by a column that is gone
+                rep = self.rep_col.currentText()
+                gone = rep in ("", "(none)") or rep not in df.columns
+                if gone and rep not in ("", "(none)"):
+                    self.rep_col.setCurrentText("(none)")
+                s = self.stats_panel.settings()
+                paired = s["test_type"] in st.PAIRED_TWO_SAMPLE or s["anova_type"] in st.REPEATED_OMNIBUS
+                if (gone and paired) or (gone and "Replicate" in df.columns and not had_reps):
+                    # paired by a column that is gone: independent tests; replicate numbers added: n = experiments
+                    self._guess_tests()
+                self.schedule()
             else:
                 self.book[name] = df.copy()
                 self.excluded.pop(name, None)
@@ -1722,9 +1754,9 @@ class MainWindow(QMainWindow):
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if c in g["y"] else Qt.Unchecked)
             self.y_cols.addItem(item)
-        kind, current = g["kind"], self.kind.currentText()
-        if kind == "Bar" and current in plotting.CATEGORICAL and not g.get("error"):
-            kind = current                  # bar, box, violin or scatter dot: the user's own choice stays
+        kind, chosen = g["kind"], getattr(self, "_kind_by_user", None)
+        if kind == "Bar" and chosen in plotting.CATEGORICAL and not g.get("error"):
+            kind = chosen                   # box, violin or scatter dot picked by hand stays (not a guess)
         self.kind.setCurrentText(kind)
         if g["heat_mode"]:
             self.graph_panel.heat_mode.setCurrentText(g["heat_mode"])
@@ -1927,9 +1959,34 @@ class MainWindow(QMainWindow):
                                  notes=r.notes, message=message,
                                  level=fitting.parse_level(self.fit_panel.level.currentText()),
                                  summary=getattr(r.analysis, "summary", None),
-                                 hints=advice.hints(r.stats, r.rerun, self._design(spec))
+                                 hints=self._plate_hints(spec, r) + list(advice.hints(r.stats, r.rerun,
+                                                                                      self._design(spec)))
                                  if r.stats is not None else (),
                                  methods_text=self._methods_draft(spec, r))
+
+    def _plate_hints(self, spec, r):
+        """A sheet made from a plate without replicate numbers: its wells are technical replicates of one
+        plate, not independent experiments; a test that counts them as n gives p-values far too small."""
+        sheets = {a.get("sheet") for a in getattr(self.plates_page, "analyses", {}).values()}
+        res = r.stats
+        if (self.current_sheet not in sheets or spec.replicate or res is None or res.error
+                or not res.descriptives):
+            return []
+        fams = advice.families(res)
+        if not fams or max(max(f.n) for f in fams) < 2:
+            return []
+        df = self.book.get(self.current_sheet)
+        one = df is not None and "Replicate" in df.columns and df["Replicate"].dropna().nunique() == 1
+        if df is not None and "Replicate" in df.columns and not one:
+            return []           # experiments numbered: each row is one (averaged) or advice offers the column
+        what = ("all wells have the same replicate number: one experiment" if one else
+                "no replicate number marks independent experiments")
+        return [advice.Hint(f"These values are wells of one plate (technical replicates), and {what}. The test "
+                            "counts every well (or every sample) as n, so its p-values only say that these wells "
+                            "differ, not that the effect repeats: far too small for a conclusion about the "
+                            "experiment. Give each independent experiment (its own day, culture or transfection) "
+                            "its replicate number in the plate layout (Plates › Layout › Replicate); then n is the "
+                            "number of experiments.", "warning")]
 
     def _methods_draft(self, spec, r):
         from .. import methods

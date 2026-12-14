@@ -71,7 +71,13 @@ def _replicates(spec, result):
     kind = spec.kind
     stres = getattr(result, "stats", None)
     averaged = stres is not None and any(str(n).startswith("Replicates:") for n in stres.notes)
-    if spec.replicate and kind == "Scatter dot" and not spec.group:
+    paired_lines = stres is not None and any(str(n).startswith("Paired / repeated") for n in stres.notes) \
+        and not any(str(n).startswith("SuperPlot:") for n in stres.notes)
+    if spec.replicate and kind == "Scatter dot" and not spec.group and not any(
+            str(n).startswith("SuperPlot:") for n in (stres.notes if stres is not None else [])):
+        if paired_lines:
+            s.append(f"Lines join the values of each {spec.replicate.lower()} ('{spec.replicate}').")
+    elif spec.replicate and kind == "Scatter dot" and not spec.group:
         s.append(f"Values are coloured by biological replicate ('{spec.replicate}') with the replicate means as "
                  "large symbols; the line and error bars summarise the replicate means, and the statistics "
                  "were calculated on them (SuperPlot; Lord et al. 2020).")
@@ -260,6 +266,8 @@ def _article(name):
     first = name.split(" ")[0]
     if first in ("Paired", "Ordinary", "One-way", "Repeated", "Unpaired", "Two-way", "One-sample", "Ratio"):
         name = name[0].lower() + name[1:]
+        if name.split(",")[0].endswith("tests"):        # 'paired t-tests, Šídák-adjusted': plural, no article
+            return name
         return ("an " if name[0] in "aeiou" else "a ") + name
     return name
 

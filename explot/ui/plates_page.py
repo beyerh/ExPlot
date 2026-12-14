@@ -381,7 +381,9 @@ class CurveView(QWidget):
         if not shown:
             self.hint.setText("Select wells on the plate to see their curves.")
         else:
-            self.hint.setText("Drag across the curves to set the range of the selected wells (the blue part is "
+            self.hint.setText("Drag across the curves to set the time window of all wells (the line joins the "
+                              "readings used)." if s.get("metric") in A.WINDOWED else
+                              "Drag across the curves to set the range of the selected wells (the blue part is "
                               "the range used; red: no linear range found).")
         import matplotlib as mpl
         cols = mpl.colormaps["viridis"](np.linspace(0, 0.9, max(1, len(shown))))
@@ -394,6 +396,10 @@ class CurveView(QWidget):
                     np.isfinite(details.at[w, "t0"] if details.at[w, "t0"] is not None else np.nan):
                 t0, t1 = details.at[w, "t0"], details.at[w, "t1"]
                 sl, ic = details.at[w, "slope"], details.at[w, "intercept"]
+                if sl is None or not np.isfinite(sl):        # area, maximum, mean …: the readings used
+                    used = (t >= t0 - 1e-9) & (t <= t1 + 1e-9)
+                    ax.plot(t[used], y[used], "-", lw=1.5, color=col)
+                    continue
                 bad = A.failed(details.at[w, "ok"])
                 ax.plot([t0, t1], [ic + sl * t0, ic + sl * t1], "-", lw=2, color="#c0392b" if bad else "#1f77b4")
         ax.set_xlabel("Time (min)" if read.time_unit == "min" or s.get("minutes_per_cycle") else "Cycle", fontsize=8)
@@ -550,8 +556,9 @@ class PlatesPage(QWidget):
         row.addWidget(b_more)
         ll.addLayout(row)
         self.b_examples = QPushButton("Open example plates")
-        self.b_examples.setToolTip("Three simulated plates with their layouts: SEAP (kinetic absorbance), dual "
-                                   "luciferase (firefly / Renilla) and NanoLuc (kinetic luminescence)")
+        self.b_examples.setToolTip("Four simulated plates with their layouts: SEAP (kinetic absorbance), dual "
+                                   "luciferase (firefly / Renilla), NanoLuc (kinetic luminescence) and light-induced "
+                                   "SEAP (the plate of the 'Reporter assay' sheet)")
         self.b_examples.clicked.connect(self.load_examples)
         ll.addWidget(self.b_examples)
         split.addWidget(left)
@@ -622,9 +629,9 @@ class PlatesPage(QWidget):
         v = QVBoxLayout(w)
         v.setContentsMargins(8, 8, 8, 8)
         v.addWidget(muted("Select wells on the plate (drag; a row letter or column number for the whole row or "
-                          "column; Ctrl/⌘ adds), then say what they hold. Technical replicates: the same sample, "
-                          "treatment and replicate in several wells. Replicate: the independent experiment "
-                          "(biological replicate)."))
+                          "column; Ctrl/⌘ adds), then say what they hold. Replicate is the independent experiment "
+                          "(biological replicate), shown as r1, r2 … on the wells; n counts it. Wells with the same "
+                          "sample, treatment and replicate are technical replicates and are averaged."))
         box, form = form_box("Selected wells")
         self.sel_label = muted("")
         form.addRow(self.sel_label)
@@ -642,6 +649,11 @@ class PlatesPage(QWidget):
         form.addRow("Type", self.f_type)
         form.addRow("Sample", self.f_sample)
         form.addRow("Treatment", self.f_treat)
+        self.f_rep.setToolTip("The independent experiment (biological replicate: its own culture, transfection or "
+                              "day), not the wells. Wells with the same sample, treatment and replicate number "
+                              "are technical replicates: they are averaged, and n counts the replicate numbers. "
+                              "E.g. triplicate wells of 3 transfections: wells 1–3 replicate 1, wells 4–6 "
+                              "replicate 2, wells 7–9 replicate 3.")
         form.addRow("Replicate", self.f_rep)
         btns = QHBoxLayout()
         b_apply = QPushButton("Apply")
@@ -649,9 +661,17 @@ class PlatesPage(QWidget):
         b_apply.setToolTip("Give the selected wells this type and the names typed (empty fields are kept). Enter "
                            "in a field does the same.")
         b_apply.clicked.connect(lambda: self.apply_layout())
-        b_clear = QPushButton("Clear")
-        b_clear.setToolTip("Make the selected wells empty (not used). Delete key on the plate does the same.")
-        b_clear.clicked.connect(lambda: self.apply_layout(clear=True))
+        b_clear = QToolButton(text="Clear ▾")
+        b_clear.setPopupMode(QToolButton.InstantPopup)
+        cm = QMenu(b_clear)
+        cm.addAction("Remove the replicate", lambda: self.clear_field("replicate"))
+        cm.addAction("Remove the treatment", lambda: self.clear_field("treatment"))
+        cm.addAction("Remove the sample name", lambda: self.clear_field("sample"))
+        cm.addSeparator()
+        cm.addAction("Empty the wells (not used)", lambda: self.apply_layout(clear=True))
+        b_clear.setMenu(cm)
+        b_clear.setToolTip("Remove the replicate, treatment or sample name of the selected wells (the rest stays), "
+                           "or empty them completely (not used; the Delete key on the plate does the same).")
         b_num = QToolButton(text="Number ▾")
         b_num.setPopupMode(QToolButton.InstantPopup)
         nm = QMenu(b_num)
@@ -694,8 +714,11 @@ class PlatesPage(QWidget):
         self.a_read.currentTextChanged.connect(lambda t: self.read_combo.setCurrentText(t))
         f.addRow("Read", self.a_read)
         self.a_metric = combo(A.METRICS)
-        self.a_metric.setToolTip("Kinetic reads: the slope (rate per minute) over the linear range, the steepest "
-                                 "slope over a few readings, the area under the curve, or the last reading.")
+        self.a_metric.setToolTip("Kinetic reads. Slope of the linear range: a rate (SEAP and other enzymes). "
+                                 "Steepest slope: over a few readings. Area under the curve, maximum (peak), mean "
+                                 "of the readings, last value or time to peak: for signals that change over time, "
+                                 "such as kinetic luminescence (NanoLuc live cells, sensors), within the time "
+                                 "window.")
         f.addRow("Result", self.a_metric)
         self.a_cycle = QDoubleSpinBox(minimum=0.001, maximum=1440, decimals=3, value=1.0, suffix=" min")
         self.a_cycle.setToolTip("The reader gave cycle numbers only: the minutes from one cycle to the next.")
@@ -713,6 +736,18 @@ class PlatesPage(QWidget):
         rr.addWidget(self.a_to)
         self.range_row = rr
         f.addRow("", rr)
+        self.a_window = combo(["Whole read", "From … to …"])
+        self.a_window.setToolTip("The readings that area, maximum, mean, last value and time to peak use: all, or "
+                                 "those from one time to another (e.g. 5–20 min after the substrate or the "
+                                 "stimulus). The curves below show the readings used.")
+        f.addRow("Time window", self.a_window)
+        wr = QHBoxLayout()
+        self.a_wfrom = QDoubleSpinBox(minimum=0, maximum=1e5, decimals=1, suffix=" min")
+        self.a_wto = QDoubleSpinBox(minimum=0, maximum=1e5, decimals=1, value=30, suffix=" min")
+        wr.addWidget(self.a_wfrom)
+        wr.addWidget(QLabel("to"))
+        wr.addWidget(self.a_wto)
+        f.addRow("", wr)
         self.a_change = QSpinBox(minimum=2, maximum=50, value=10, suffix=" %")
         self.a_change.setToolTip("Linear: the rate changes by at most this much from the start to the end of the "
                                  "range (or by less than the noise of the reader).")
@@ -781,7 +816,9 @@ class PlatesPage(QWidget):
         box, f = form_box("Data sheet")
         self.a_avg = QCheckBox("Average technical replicates")
         self.a_avg.setToolTip("One row per sample, treatment and replicate (the mean of its wells) instead of one "
-                              "row per well. Statistics then use the replicates as n.")
+                              "row per well. The tests are the same either way: with replicate numbers set they use "
+                              "the mean of each replicate, and n is the number of replicates. Off keeps every well "
+                              "in the sheet, and the graph shows them as points.")
         f.addRow(self.a_avg)
         self.a_std = QCheckBox("Include standards and controls")
         self.a_std.setChecked(True)
@@ -801,16 +838,38 @@ class PlatesPage(QWidget):
         f.addRow(self.notes)
         v.addWidget(box)
         v.addStretch(1)
-        for wdg in (self.a_metric, self.a_range, self.a_match, self.a_rread):
+        for wdg in (self.a_metric, self.a_range, self.a_match, self.a_rread, self.a_window):
             wdg.currentTextChanged.connect(self._spec_changed)
         self.a_rplate.currentIndexChanged.connect(self._spec_changed)
-        for wdg in (self.a_cycle, self.a_from, self.a_to, self.a_change, self.a_low, self.a_points, self.a_eps, self.a_path,
+        for wdg in (self.a_cycle, self.a_from, self.a_to, self.a_wfrom, self.a_wto, self.a_change, self.a_low, self.a_points, self.a_eps, self.a_path,
                     self.a_total, self.a_sample, self.a_dil):
             wdg.valueChanged.connect(self._spec_changed)
         for wdg in (self.a_blank, self.a_ratio, self.a_seap, self.a_avg, self.a_std, self.a_auto):
             wdg.toggled.connect(self._spec_changed)
         self.a_cap.editingFinished.connect(self._spec_changed)
         self.a_sheet.editingFinished.connect(self._spec_changed)
+        # every field as wide as the panel: the same right edge, and long read names (Raw Data (Firefly)) shown
+        for wdg in (self.a_read, self.a_metric, self.a_range, self.a_rplate, self.a_rread, self.a_match,
+                    self.a_window):
+            wdg.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            wdg.setMinimumContentsLength(8)
+        for wdg in (self.a_read, self.a_metric, self.a_range, self.a_rplate, self.a_rread, self.a_match, self.a_cycle,
+                    self.a_window, self.a_wfrom, self.a_wto,
+                    self.a_from, self.a_to, self.a_change, self.a_low, self.a_points, self.a_eps, self.a_path,
+                    self.a_total, self.a_sample, self.a_dil, self.a_cap, self.a_sheet):
+            wdg.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        # one label width for all sections, so that their fields start at the same place
+        from PySide6.QtWidgets import QFormLayout
+        labels = []
+        for form in w.findChildren(QFormLayout):
+            for row in range(form.rowCount()):
+                item = form.itemAt(row, QFormLayout.LabelRole)
+                if item is not None and isinstance(item.widget(), QLabel):
+                    labels.append(item.widget())
+        width = max((lab.sizeHint().width() for lab in labels), default=0)
+        for lab in labels:
+            lab.setMinimumWidth(width)
+            lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         return w
 
     # ------------------------------------------------------------------------------------ state
@@ -1136,6 +1195,19 @@ class PlatesPage(QWidget):
             self.host.statusBar().showMessage("Labelled. When all wells are named: check the Analysis tab, then "
                                               "Create data sheet › (above the plate) for the graph and tests.", 8000)
 
+    def clear_field(self, key):
+        """Remove one field (replicate, treatment, sample) of the selected wells; the rest of each well stays."""
+        p, sel = self.current, list(self.view.selected)
+        if p is None or not sel:
+            return
+        p.set_info([w for w in sel if p.layout.get(w)], **{key: ""})
+        self._fill_name_lists()
+        self.view.update()
+        self._selection()
+        self._edited()
+        self.host.statusBar().showMessage(f"{key.capitalize()} removed from {len(sel)} well"
+                                          f"{'s' if len(sel) != 1 else ''}.", 6000)
+
     def number(self, key, direction):
         p, sel = self.current, list(self.view.selected)
         if p is None or not sel:
@@ -1205,6 +1277,11 @@ class PlatesPage(QWidget):
         m.addAction("Paste wells" if self._clip and clip == self._clip[0] else "Paste names",
                     lambda: self.paste_names(QApplication.clipboard().text())).setEnabled(bool(clip.strip()))
         m.addSeparator()
+        rm = m.addMenu("Remove")
+        rm.setEnabled(has)
+        rm.addAction("The replicate", lambda: self.clear_field("replicate"))
+        rm.addAction("The treatment", lambda: self.clear_field("treatment"))
+        rm.addAction("The sample name", lambda: self.clear_field("sample"))
         m.addAction("Clear (make empty)", lambda: self.apply_layout(clear=True)).setEnabled(has)
         nm = m.addMenu("Number")
         nm.setEnabled(has)
@@ -1306,6 +1383,11 @@ class PlatesPage(QWidget):
         if fixed:
             self.a_from.setValue(float(s["range"][0]))
             self.a_to.setValue(float(s["range"][1]))
+        win = s.get("window")
+        self.a_window.setCurrentIndex(1 if win else 0)
+        if win:
+            self.a_wfrom.setValue(float(win[0]))
+            self.a_wto.setValue(float(win[1]))
         self.a_change.setValue(int(round(100 * s["max_change"])))
         self.a_low.setValue(int(round(100 * (s.get("low_signal") or 0))))
         self.a_points.setValue(int(s["min_points"]))
@@ -1367,6 +1449,7 @@ class PlatesPage(QWidget):
         s.update({"plate": p.id, "read": self.a_read.currentText() or s.get("read"),
                   "metric": self.a_metric.currentText(), "minutes_per_cycle": self.a_cycle.value(),
                   "range": "auto" if self.a_range.currentIndex() == 0 else [self.a_from.value(), self.a_to.value()],
+                  "window": [self.a_wfrom.value(), self.a_wto.value()] if self.a_window.currentIndex() == 1 else None,
                   "max_change": self.a_change.value() / 100, "min_points": self.a_points.value(),
                   "low_signal": self.a_low.value() / 100,
                   "blank": self.a_blank.isChecked(), "average": self.a_avg.isChecked(),
@@ -1400,6 +1483,10 @@ class PlatesPage(QWidget):
         self.a_from.setEnabled(fixed)
         self.a_to.setEnabled(fixed)
         self.a_points.setEnabled(slope)
+        windowed = kin and self.a_metric.currentText() in A.WINDOWED
+        self.a_window.setEnabled(windowed)
+        self.a_wfrom.setEnabled(windowed and self.a_window.currentIndex() == 1)
+        self.a_wto.setEnabled(windowed and self.a_window.currentIndex() == 1)
         self.a_cap.setEnabled(kin)
         ranges = (self.analyses.get(p.id, {}) if p else {}).get("ranges") or {}
         self.b_reset.setEnabled(bool(ranges))
@@ -1438,6 +1525,12 @@ class PlatesPage(QWidget):
     def _range_dragged(self, a, b):
         p, sel = self.current, self.view.selected
         if p is None or not sel or b - a <= 0:
+            return
+        if self.a_metric.currentText() in A.WINDOWED:     # area, maximum, mean …: the time window, all wells
+            self.a_wfrom.setValue(round(a, 1))
+            self.a_wto.setValue(round(b, 1))
+            self.a_window.setCurrentIndex(1)
+            self._spec_changed()
             return
         s = self.analyses.setdefault(p.id, {})
         ranges = s.setdefault("ranges", {})

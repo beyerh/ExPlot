@@ -1970,8 +1970,9 @@ def _add_design_notes(res, s, n_blocks):
 
     if (uses_two and test_type in PAIRED_TWO_SAMPLE) or (uses_multi and anova_type in REPEATED_OMNIBUS):
         if subject:
-            res.notes.append(f"Paired / repeated-measures design: values are matched by subject ID "
-                             f"(column '{subject}'). Subjects without a value in every group are excluded.")
+            res.notes.append(f"Paired / repeated-measures design: values with the same '{subject}' are matched "
+                             f"(the same subject or experiment in every group). Those without a value in every "
+                             f"group are excluded.")
         else:
             res.notes.append("Paired / repeated-measures design: no subject column is set, so values are matched "
                              "by their order within each group (the n-th value of one group is paired with the "

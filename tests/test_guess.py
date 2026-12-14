@@ -37,7 +37,9 @@ def test_new_example_sheets():
     assert (g["x"], g["group"], g["replicate"], g["design"]) == ("Week", "Genotype", "Mouse",
                                                                "two-way repeated measures")
     g = guess(book["Western blot"])                    # one value per experiment: not a table of counts
-    assert (g["kind"], g["x"], g["replicate"]) == ("Scatter dot", "Condition", "Experiment")
+    assert (g["kind"], g["x"], g["replicate"]) == ("Bar", "Condition", "Experiment")
+    assert guess(book["Paired donors (ratio)"])["kind"] == "Scatter dot"        # donors: joined by lines
+    assert guess(book["Cells from 4 experiments"])["kind"] == "Scatter dot"     # many cells: a SuperPlot
     g = guess(book["Published means (SD, n)"])
     assert (g["kind"], g["y"], g["error"]) == ("Bar", ["Mean"], "SD") and "mean, SD and n" in g["tip"]
     g = guess(book["qPCR Ct values"])

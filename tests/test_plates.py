@@ -129,7 +129,7 @@ def _seap_plate():
 
 def test_seap_units_match_lambert_beer_and_the_template():
     p, slopes = _seap_plate()
-    s = {"plate": p.id, "read": "A405", "seap": {}, "blank": True}
+    s = {"plate": p.id, "read": "A405", "seap": {}, "blank": True, "average": False}     # one row per well
     sheet, details, notes = A.compute({p.id: p}, s)
     assert list(sheet.columns) == ["Sample", "Treatment", "Replicate", "Well", A.SEAP_LABEL] and len(sheet) == 88
     row = sheet[sheet.Well == "A2"].iloc[0]
@@ -151,7 +151,8 @@ def test_endpoint_blank_ratio_and_cycles():
     p.set_info(W[:4], sample="A", replicate=1)
     p.set_info(W[4:8], sample="B", replicate=1)
     p.set_info(["H12"], type="Blank")
-    s = {"plate": p.id, "read": "Firefly", "blank": False, "ratio": {"plate": p.id, "read": "Renilla"}}
+    s = {"plate": p.id, "read": "Firefly", "blank": False, "ratio": {"plate": p.id, "read": "Renilla"},
+         "average": False}
     sheet = A.compute({p.id: p}, s)[0]
     assert list(sheet["Firefly / Renilla"]) == [(1000 + 10 * i) / 500 for i in range(8)]
     blanked = A.compute({p.id: p}, {**s, "ratio": None, "blank": True})[0]
@@ -167,7 +168,8 @@ def test_endpoint_blank_ratio_and_cycles():
              "kinetic", "cycle")
     c = Plate("Cycles", [k])
     c.set_info(W, sample="x")
-    out = A.compute({c.id: c}, {"plate": c.id, "read": "Abs", "minutes_per_cycle": 2.5, "blank": False})[0]
+    out = A.compute({c.id: c}, {"plate": c.id, "read": "Abs", "minutes_per_cycle": 2.5, "blank": False,
+                                      "average": False})[0]
     assert np.allclose(out.iloc[:, -1], 0.02)
     fixed = A.compute({c.id: c}, {"plate": c.id, "read": "Abs", "range": [2.5, 10], "blank": False})[1]
     assert fixed.loc["A1", "t0"] == 3 and fixed.loc["A1", "t1"] == 10
@@ -228,11 +230,12 @@ def test_review_fixes_flags_ratio_steepest_and_replicates():
     den = pd.DataFrame({"A1": [1.0], "A2": [0.0], "A3": [-1.0]}, index=[0.0])
     q = Plate("Q", [Read("F", ep, "endpoint"), Read("R", den, "endpoint")],
               {w: {"sample": w} for w in ("A1", "A2", "A3")})
-    sh, _, notes = A.compute({q.id: q}, {"plate": q.id, "read": "F", "ratio": {"plate": q.id, "read": "R"}})
+    sh, _, notes = A.compute({q.id: q}, {"plate": q.id, "read": "F", "ratio": {"plate": q.id, "read": "R"},
+                                        "average": False})
     assert sh.set_index("Well")["F / R"].fillna(-9).tolist() == [2.0, -9, -9] and any("Divided" in n for n in notes)
     # no replicates and several wells per sample: the note says what n is
     r = Plate("R", [Read("F", ep, "endpoint")], {w: {"sample": "s"} for w in ("A1", "A2", "A3")})
-    _, _, notes = A.compute({r.id: r}, {"plate": r.id, "read": "F"})
+    _, _, notes = A.compute({r.id: r}, {"plate": r.id, "read": "F", "average": False})
     assert any("No replicates set" in n for n in notes), notes
 
 
@@ -469,7 +472,8 @@ def test_example_plates_open_with_layouts_and_results():
     w = MainWindow()
     assert w.open_example() and not w._dirty
     pg = w.plates_page
-    assert [p.name for p in pg.plates] == ["SEAP kinetic (Tecan)", "Dual luciferase (MARS)", "NanoLuc kinetic (Tecan)"]
+    assert [p.name for p in pg.plates] == ["SEAP kinetic (Tecan)", "Dual luciferase (MARS)", "NanoLuc kinetic (Tecan)",
+                                           "Light-induced SEAP (CLARIOstar)"]
     assert not pg.b_examples.isVisibleTo(pg)
     means = {}
     for i, p in enumerate(pg.plates):
@@ -477,8 +481,8 @@ def test_example_plates_open_with_layouts_and_results():
         pg._recompute()
         app.processEvents()
         sheet = pg.result[0]
-        v = sheet.columns[-2]
-        assert len(sheet) == 24 and sheet[v].notna().all(), (p.name, sheet)
+        v = sheet.columns[-1]
+        assert len(sheet) == (80 if i == 3 else 72) and sheet[v].notna().all(), (p.name, sheet)   # every well
         means[p.name] = sheet.pivot_table(index="Sample", columns="Treatment", values=v, aggfunc="mean")
     seap = means["SEAP kinetic (Tecan)"]
     assert pg.plates[0].wells_of("Blank") == ["H1", "H2", "H3"]
@@ -487,6 +491,165 @@ def test_example_plates_open_with_layouts_and_results():
     assert 4 < luc.loc["siControl", "Stimulus"] / luc.loc["siControl", "Vehicle"] < 9
     assert luc.loc["siGene A", "Stimulus"] / luc.loc["siGene A", "Vehicle"] < 2.5
     assert any("OVER" in n for r in pg.plates[2].reads for n in r.notes)
+    light = means["Light-induced SEAP (CLARIOstar)"]        # as the 'Reporter assay' sheet (U/L)
+    assert 140 < light.loc["HEKT-287", "455 nm"] < 200 and 0.5 < light.loc["CHO-287", "Dark"] < 3
+    assert (light["455 nm"] / light["Dark"] > 4).all()
+    w._dirty = False
+    pg.plates = []
+    w.close()
+
+
+def test_wells_kept_by_default_and_short_read_names():
+    """One row per well unless the technical replicates are averaged (the same sample, treatment and replicate
+    then give one row); MARS's
+    'Raw Data (Firefly)' is 'Firefly' in the sheet; a blank divided by ~0 is not reported."""
+    ff = pd.DataFrame({w: [v] for w, v in zip(W[:6] + ["H12"], [10, 12, 11, 20, 22, 21, 1])}, index=[0.0])
+    rl = pd.DataFrame({w: [v] for w, v in zip(W[:6] + ["H12"], [2, 2, 2, 2, 2, 2, 1])}, index=[0.0])
+    p = Plate("Dual", [Read("Raw Data (Firefly)", ff, "endpoint"), Read("Raw Data (Renilla)", rl, "endpoint")])
+    p.set_info(W[:3], sample="A", replicate=1)
+    p.set_info(W[3:6], sample="B", replicate=1)
+    p.set_info(["H12"], type="Blank")
+    sheet, _, notes = A.compute({p.id: p}, {"plate": p.id, "read": "Raw Data (Firefly)", "blank": True,
+                                            "ratio": {"plate": p.id, "read": "Raw Data (Renilla)"}})
+    assert len(sheet) == 6 and "Firefly / Renilla" in sheet.columns, sheet
+    avg = A.compute({p.id: p}, {"plate": p.id, "read": "Raw Data (Firefly)", "average": True})[0]
+    assert len(avg) == 2 and avg["Wells"].tolist() == [3, 3]
+    assert not any("Divided" in n for n in notes), notes
+
+
+def test_plate_sheet_graph_and_tests_follow_the_replicates():
+    """A plate sheet (one value per experiment and condition) opens as bars, compared within each experiment;
+    removing the replicate numbers never leaves a paired test without its column, and Results warns that
+    wells are not n."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QStandardPaths
+    from PySide6.QtWidgets import QApplication
+    QStandardPaths.setTestModeEnabled(True)
+    app = QApplication.instance() or QApplication([])
+    from explot.core import stats as st
+    from explot.ui.main_window import MainWindow
+    w = MainWindow()
+    assert w.open_example()
+    pg = w.plates_page
+    w._go_view(4)
+    pg.list.setCurrentRow(0)
+    app.processEvents()
+    p = pg.current
+    pg.a_avg.setChecked(True)                   # the technical replicates averaged first
+    app.processEvents()
+    pg.make_sheet()
+    app.processEvents()
+    w.render()
+    assert w.kind.currentText() == "Bar" and w.rep_col.currentText() == "Replicate"
+    # experiments are not paired by default (the numbers do not say the groups were done together) …
+    assert w.stats_panel.settings()["test_type"] not in st.PAIRED_TWO_SAMPLE
+    from explot import advice
+    offer = [h for h in advice.hints(w.last_result.stats, None, w._design(w.spec())) if h.button == "Use paired tests"]
+    assert offer and "done together" in offer[0].text
+    w.stats_panel.apply(offer[0].action)        # … Results offers it
+    w.render()
+    assert w.stats_panel.settings()["test_type"] in st.PAIRED_TWO_SAMPLE
+    p_avg = [c.p_value for c in w.last_result.stats.comparisons]
+    pg.a_avg.setChecked(False)                  # every well in the sheet: the same bars and tests
+    pg.make_sheet()
+    app.processEvents()
+    w.render()
+    assert len(w.book[w.current_sheet]) == 72 and w.kind.currentText() == "Bar"
+    assert np.allclose([c.p_value for c in w.last_result.stats.comparisons], p_avg)
+    for info in p.layout.values():
+        info["replicate"] = ""
+    pg.a_avg.setChecked(False)
+    pg.make_sheet()
+    app.processEvents()
+    w.render()
+    assert w.stats_panel.settings()["test_type"] not in st.PAIRED_TWO_SAMPLE
+    assert any("technical replicates" in h.text for h in w._plate_hints(w.spec(), w.last_result))
+    for info in p.layout.values():              # every well replicate 1: one experiment; SEAP is still the value
+        if info.get("type") == "Sample":
+            info["replicate"] = 1
+    pg.make_sheet()
+    app.processEvents()
+    w.render()
+    assert w.spec().y == ["SEAP (U/L)"] and np.isfinite(w.last_result.stats.comparisons[0].p_value)
+    assert any("one experiment" in h.text for h in w._plate_hints(w.spec(), w.last_result))
+    w._dirty = False
+    w.close()
+
+
+def test_peak_mean_time_to_peak_and_time_window():
+    """Kinetic luminescence: maximum, mean, time to peak and the area, over the whole read or a time window."""
+    tt = np.arange(0, 31, 1.0)
+    curve = 100 * np.exp(-((tt - 10) / 4) ** 2) + 10             # a peak of 110 at 10 min
+    p = Plate("Lum", [Read("Lum", pd.DataFrame({"A1": curve, "A2": curve * 2}, index=tt), "kinetic")])
+    p.set_info(["A1", "A2"], sample="s")
+    def val(metric, window=None, well="A1"):
+        out = A.well_values(p, p.reads[0], {"metric": metric, "window": window, "blank": False})
+        return out.at[well, "value"], out.loc[well]
+    assert np.isclose(val("Maximum (peak)")[0], 110) and np.isclose(val("Maximum (peak)", well="A2")[0], 220)
+    assert np.isclose(val("Time to peak")[0], 10)
+    assert np.isclose(val("Mean of the readings")[0], curve.mean())
+    assert np.isclose(val("Mean of the readings", [20, 30])[0], curve[20:].mean())
+    v, row = val("Area under the curve", [5, 15])
+    assert np.isclose(v, np.trapezoid(curve[5:16], tt[5:16])) and (row["t0"], row["t1"]) == (5, 15)
+    assert np.isclose(val("Last value", [0, 12])[0], curve[12])
+    assert np.isnan(val("Maximum (peak)", [40, 50])[0])            # no readings in the window
+    sheet = A.compute({p.id: p}, {"plate": p.id, "read": "Lum", "metric": "Time to peak", "blank": False})[0]
+    assert "Lum time to peak (min)" in sheet.columns
+
+
+def test_example_sheets_guess_alone_and_pair_only_subjects():
+    """A sheet's first guess does not take the graph type of the sheet seen before; experiments are tested as
+    independent groups (paired offered), donors and animals paired and drawn as lines, not as a SuperPlot."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QStandardPaths
+    from PySide6.QtWidgets import QApplication
+    QStandardPaths.setTestModeEnabled(True)
+    app = QApplication.instance() or QApplication([])
+    from explot.core import stats as st
+    from explot.ui.main_window import MainWindow
+    w = MainWindow()
+    assert w.load_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sample_data",
+                                    "example_data.xlsx"))
+    def show(name):
+        w.open_sheet(name)
+        app.processEvents()
+        w.render()
+        return w.kind.currentText(), w.stats_panel.settings()["test_type"]
+    first = show("Western blot")
+    show("Cells from 4 experiments")                       # a scatter dot (SuperPlot) …
+    assert show("Western blot") == first and first[0] == "Bar" and first[1] not in st.PAIRED_TWO_SAMPLE
+    kind, test = show("Paired animals")
+    assert kind == "Scatter dot" and test in st.PAIRED_TWO_SAMPLE
+    notes = w.last_result.stats.notes
+    assert not any(n.startswith("SuperPlot:") for n in notes)
+    assert "Lines join the values of each animal" in w._methods_draft(w.spec(), w.last_result)
+    w._dirty = False
+    w.close()
+
+
+def test_remove_one_field_of_selected_wells():
+    """Clear › Remove the replicate takes only the replicate off the selected wells; the rest stays."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QStandardPaths
+    from PySide6.QtWidgets import QApplication
+    QStandardPaths.setTestModeEnabled(True)
+    app = QApplication.instance() or QApplication([])
+    from explot.ui.main_window import MainWindow
+    w = MainWindow()
+    assert w.open_example()
+    pg = w.plates_page
+    pg.list.setCurrentRow(3)
+    app.processEvents()
+    p = pg.current
+    before = dict(p.info("A1"))
+    pg.view.selected = ["A1", "A2", "E1", "B11"]               # B11 is a blank: it keeps no replicate anyway
+    pg.clear_field("replicate")
+    assert p.info("A1")["replicate"] in ("", None) and p.info("E1")["replicate"] in ("", None)
+    assert (p.info("A1")["sample"], p.info("A1")["treatment"], p.info("A1")["type"]) == \
+        (before["sample"], before["treatment"], before["type"])
+    assert p.info("A3")["replicate"] == 1 and p.info("B11")["type"] == "Blank"
+    pg.clear_field("treatment")
+    assert p.info("A2")["treatment"] in ("", None) and p.info("A2")["sample"] == before["sample"]
     w._dirty = False
     pg.plates = []
     w.close()

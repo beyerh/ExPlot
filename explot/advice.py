@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .core import stats as st
-from .guess import REPLICATE_WORDS
+from .guess import EXPERIMENT_WORDS, REPLICATE_WORDS
 
 WELCH_T = "Welch's t-test (unpaired, unequal variances)"
 STUDENT_T = "Student's t-test (unpaired, equal variances)"
@@ -249,12 +249,24 @@ def hints(res, rerun=None, design=None):
                             "n is far too large and its p-values far too small. With this column as Replicate the "
                             "statistics test one mean per experiment (the graph still shows every value).",
                             "warning", {"replicate": design.column}, f"Use '{design.column}' as Replicate"))
-        elif design.kind == "subject" and not paired and k >= 2:
-            out.append(Hint(design.describe() + " If so, a paired test removes the differences between "
-                            "subjects and usually has much more power.", "info",
-                            {"replicate": design.column, "test_type": PAIRED_T, "anova_type": RM_ANOVA,
-                             "posthoc_type": st.PAIRED_POSTHOC, "grouped_analysis": st.GROUPED_SEPARATE_RAW},
-                            "Use paired tests"))
+        elif (design.kind == "subject" or (design.kind == "replicate" and design.chosen)) and not paired \
+                and k >= 2:
+            separate = (st.GROUPED_SEPARATE_RAW, st.GROUPED_SEPARATE_HOLM, st.GROUPED_SEPARATE_FDR)
+            action = {"replicate": design.column, "test_type": PAIRED_T, "anova_type": RM_ANOVA,
+                      "posthoc_type": st.PAIRED_POSTHOC,
+                      "grouped_analysis": s["grouped_analysis"] if s["grouped_analysis"] in separate
+                      else st.GROUPED_SEPARATE_RAW}
+            if EXPERIMENT_WORDS.search(str(design.column)):
+                text = (f"Each of the {design.units} experiments in '{design.column}' has values in every group. "
+                        "If the groups of one experiment were done together (the same day, culture or "
+                        "transfection, e.g. induced and uninduced wells of one seeding), a paired test compares "
+                        "them within each experiment and removes the differences between experiments: usually "
+                        "much more power. If the numbers only label wells or cultures that were treated "
+                        "independently, keep the tests for independent groups.")
+            else:
+                text = (design.describe() + " If so, a paired test removes the differences between subjects and "
+                        "usually has much more power.")
+            out.append(Hint(text, "info", action, "Use paired tests"))
 
     # 1a. multiplicative values (SD grows with the mean): means stay the default (Welch allows unequal
     # SDs); fold changes are pointed out as an option that depends on the question, not on the data

@@ -1,7 +1,7 @@
 # ExPlot tutorial
 
 Every picture comes from ExPlot with its built-in example data, so you can follow along: start ExPlot and
-click **Example data**. The 36 example sheets open in the navigator on the left, and three example plates
+click **Example data**. The 36 example sheets open in the navigator on the left, and four example plates
 open on the Plates tab.
 
 1. [Your first graph](#1-your-first-graph)
@@ -168,16 +168,22 @@ changes.
 ![Plates](img/06_seap.png)
 
 The **Plates** tab reads plate reader exports (BMG MARS, Tecan, Berthold, generic Excel / CSV). Use
-**Import…**, or drop the files on the tab. The example data opens three simulated plates:
+**Import…**, or drop the files on the tab. The example data opens four simulated plates:
 - **SEAP kinetic**: absorbance at 405 nm every 2 min. The slope of the linear range becomes SEAP activity
   in U/L.
 - **Dual luciferase**: firefly and Renilla, one reading each. Their ratio corrects for transfection.
 - **NanoLuc kinetic**: luminescence over 45 min, summarised as the area under the curve. Readings above the
   detector range (OVER) are left out.
+- **Light-induced SEAP** (BMG CLARIOstar): the plate behind the *Reporter assay* sheet. Five cell lines
+  and constructs, kept dark or under 455 nm light, in 4 experiments with technical duplicates. The
+  supernatants were diluted 1:5, as entered under SEAP activity.
 
 **Label the wells**: drag over wells, then set type, sample, treatment and replicate (Layout, on the right):
-- Wells with the same sample, treatment and replicate are technical replicates and are averaged.
-- The replicate number is the independent experiment.
+- The replicate number (r1, r2 … on the wells) is the independent experiment: its own day, culture or
+  transfection. n counts it.
+- Wells with the same sample, treatment and replicate are technical replicates. The statistics use their
+  mean, so they never count as n.
+- Clear ▾ removes the replicate, treatment or sample name of the selected wells, or empties them.
 - Copy and paste wells, paste names from Excel, or save a layout for the next plate.
 
 ![Curves](img/06_seap_curves.png)
@@ -189,9 +195,17 @@ to set the range yourself.
 |---|---|
 | <img src="img/06_luciferase.png" width="420" alt=""> | <img src="img/06_nanoluc.png" width="420" alt=""> |
 
-**Analysis** sets the read, the metric, blank subtraction, the ratio and the SEAP units. **Create data
-sheet** makes a sheet of the results, with sample along X, treatment as groups and replicate as the
-replicate. The sheet stays linked: change the layout, and the sheet and its graphs follow.
+**Analysis** sets the read and the result of each well: the slope of the linear range, the area under the
+curve, the maximum, the mean or the time to peak, within a time window if you like. It also sets blank
+subtraction, the ratio and the SEAP units. **Create data sheet** makes a sheet with one row per well
+(tick *Average technical replicates* for one row per experiment instead). Sample goes along X, treatment
+becomes the groups and replicate the replicate. The tests are the same either way.
+
+The sheet stays linked: change the layout, and the sheet and its graphs follow.
+
+The tests compare the experiment means as independent groups. If the conditions of one experiment were done
+together (the same day, culture or transfection), **Use paired tests** in Results compares them within each
+experiment instead.
 
 ## 7. Figures and export
 

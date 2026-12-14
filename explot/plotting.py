@@ -1122,6 +1122,42 @@ def _reference_test(spec, data, x, hue, superplot):
     return spec.norm_ref[1], 100.0 if spec.normalize == "% of control" else 1.0
 
 
+def _subject_lines(ax, data, x, value, rep, spec, order):
+    """One value per subject (donor, animal) and condition: each subject's values joined by a thin line
+    across the conditions, the values as points in the colours of the conditions, and mean ± error per
+    condition. Returns the condition names."""
+    colors = dict(zip(order, group_colors(spec, order)))
+    pos = {c: i for i, c in enumerate(order)}
+    d = data.dropna(subset=[value])
+    d = d[d[x].isin(order)]
+    for _, sub in d.groupby(rep, sort=False):
+        sub = sub.sort_values(x, key=lambda s: s.map(pos))
+        if len(sub) > 1:
+            ax.plot(sub[x].map(pos), sub[value], "-", color="0.55", linewidth=spec.line_width * 0.8,
+                    alpha=0.7, zorder=2)
+    for i, cat in enumerate(order):
+        v = d.loc[d[x] == cat, value].to_numpy(float)
+        if len(v):
+            ax.scatter(np.full(len(v), i), v, s=spec.point_size ** 2, color=colors[cat], edgecolor="black",
+                       linewidth=0.6, zorder=3)
+        c, lo, hi = bounds(v, spec.error, spec.center)
+        if np.isfinite(c):
+            ax.hlines(c, i - 0.25, i + 0.25, color="black", linewidth=spec.line_width * 1.8, zorder=5)
+            if hi > lo:
+                ax.vlines(i + 0.3, lo, hi, color="black", linewidth=spec.line_width * 1.2, zorder=5)
+                ax.hlines([lo, hi], i + 0.24, i + 0.36, color="black", linewidth=spec.line_width * 1.2, zorder=5)
+    ax.set_xticks(range(len(order)), [str(o) for o in order])
+    ax.set_xlim(-0.6, len(order) - 0.4)
+    ax.set_xlabel(spec.x_label or x)
+    ax.set_ylabel(spec.y_label or value)
+    if spec.log_y:
+        ax.set_yscale("log")
+    else:
+        ax.yaxis.set_minor_locator(AutoMinorLocator(2))
+    _label_angle(ax, spec, order)
+    return list(order)
+
+
 def _superplot(ax, data, x, value, rep, spec, order):
     """SuperPlot: all values coloured by replicate (small), replicate means as symbols of the point size, mean ± error of the
     replicate means. Returns (replicate names, replicate means as a frame for the statistics)."""
@@ -2052,9 +2088,18 @@ def render(df, spec, fig, models=None, placement=None):
         if spec.horizontal:
             ax = Swapped(ax)
         superplot = (spec.kind == "Scatter dot" and not hue and spec.replicate and spec.replicate in data.columns)
+        # one value per subject and condition (donors, animals): their values joined by lines, not a SuperPlot
+        subjects = bool(superplot) and not data.dropna(subset=[value]).duplicated([x, spec.replicate]).any()
+        if subjects:
+            superplot = False
         stats_data, settings = data, spec.stats_settings
         pooled = None
-        if superplot:
+        if subjects:
+            result.groups = _subject_lines(ax, data, x, value, spec.replicate, spec, order)
+            if (settings.get("test_type") in st.PAIRED_TWO_SAMPLE
+                    or settings.get("anova_type") in st.REPEATED_OMNIBUS):
+                settings = {**settings, "subject_col": spec.replicate}     # match paired values by ID
+        elif superplot:
             result.groups, stats_data = _superplot(ax, data, x, value, spec.replicate, spec, order)
             result.grouped = True
             settings = {**settings, "subject_col": spec.replicate}
