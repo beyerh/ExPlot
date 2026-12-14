@@ -30,7 +30,7 @@ def spec_from_state(state, df):
 
     settings = {k: s[k] for k in ("test_type", "alternative", "anova_type", "posthoc_type", "grouped_analysis",
                                   "alpha_level", "comparisons", "control", "pairs", "ref_value",
-                                  "one_sample_test", "wilcoxon_zeros", "two_way_family") if k in s}
+                                  "one_sample_test", "wilcoxon_zeros", "two_way_family", "log_scale") if k in s}
     fit = None
     if kind == "XY" and f.get("enabled"):
         fit = curvefit.FitOptions(model=f.get("model", ""), params=f.get("params", {}),

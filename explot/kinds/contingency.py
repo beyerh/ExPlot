@@ -157,7 +157,7 @@ def parse_ratio(text, n_out):
 
 def draw(ax, df, spec):
     """Returns (outcome names for the colour editor, analysis text)."""
-    from ..plotting import _legend, _hue_offsets, group_colors
+    from ..plotting import _legend, _hue_offsets, group_colors, inside_edges
     t, count_col = counts(df, spec)
     rows, outs = list(t.index), list(t.columns)
     obs = t.to_numpy()
@@ -168,7 +168,7 @@ def draw(ax, df, spec):
     stacked = spec.cont_display.startswith("Stacked")
     vals = pct if percent else obs
     w = 0.8 * spec.bar_width
-    edge = {"None": None, "Black": "black"}.get(spec.outline, None)
+    edge = {"Black": "black", "Grey": "#808080"}.get(spec.outline)
     pos = np.arange(len(rows), dtype=float)
     handles = []
     if stacked:
@@ -201,6 +201,7 @@ def draw(ax, df, spec):
         top = float(vals.max()) if vals.size else 1.0
         if spec.cont_values:
             top *= 1.08            # room for the numbers above the bars
+    inside_edges([p for h in handles for p in h])     # outer edges stay at the counts
     ax.set_xticks(pos, [str(r) for r in rows])
     ax.set_xlim(-0.6, len(rows) - 0.4)
     ax.set_xlabel(spec.x_label or str(spec.x))

@@ -27,6 +27,10 @@ EQUAL_VARIANCE_POSTHOC = {"Tukey's HSD", "Scheffe's test"}
 SHAPE_N = 10            # values per group needed to judge skew (fewer: too noisy)
 SCREEN_CATEGORIES = 5   # categories tested on their own from which a correction across them is suggested
 SD_RATIO = 3.0          # largest / smallest SD from which equal-variance tests mislead (variance ratio 9)
+LOG_RANGE = 3.0         # means must span this factor before the SD-mean relation says anything
+LOG_SLOPE = (0.6, 1.4)  # slope of log SD on log mean for multiplicative scatter (1: constant CV)
+LOG_SLOPE_ADDITIVE = 0.3  # below this the SD does not grow with the mean
+LOG_R = 0.7             # correlation of log SD with log mean needed to call the relation
 
 
 @dataclass
@@ -67,19 +71,69 @@ class Family:
 
 
 def families(res):
-    """Families of groups from the descriptives of a StatsResult."""
+    """Families of groups from the descriptives of a StatsResult. On a log scale the spread and shape are
+    those of the logarithms, which the tests compared."""
     by = {}
     for d in res.descriptives:
         key = d.category if res.structure == "grouped" else None
         by.setdefault(key, []).append(d)
+    log = getattr(res, "log_scale", False)
     out = []
     for cat, ds in by.items():
-        skew = [3 * (d.mean - d.median) / d.sd if d.n >= SHAPE_N and d.sd and np.isfinite(d.sd) and d.sd > 0 else None
-                for d in ds]
-        out.append(Family(cat, [str(d.group) for d in ds], [int(d.n) for d in ds],
-                          [float(d.sd) if d.sd is not None else None for d in ds], skew,
+        if log:
+            sds = [math.log(d.geo_sd) if np.isfinite(d.geo_sd) and d.geo_sd > 1 else None for d in ds]
+            skew = [3 * (math.log(d.geo_mean) - math.log(d.median)) / sd if d.n >= SHAPE_N and sd else None
+                    for d, sd in zip(ds, sds)]
+        else:
+            sds = [float(d.sd) if d.sd is not None else None for d in ds]
+            skew = [3 * (d.mean - d.median) / d.sd if d.n >= SHAPE_N and d.sd and np.isfinite(d.sd) and d.sd > 0
+                    else None for d in ds]
+        out.append(Family(cat, [str(d.group) for d in ds], [int(d.n) for d in ds], sds, skew,
                           all(np.isfinite(d.minimum) and d.minimum > 0 for d in ds)))
     return out
+
+
+@dataclass
+class Spread:
+    """How the SD relates to the mean over all groups (cells) of a graph, on the original scale."""
+    slope: float                # of log SD on log mean: 1 = constant CV (multiplicative), 0 = constant SD
+    r: float                    # correlation of log SD with log mean
+    span: float                 # largest / smallest mean
+    cv_low: float               # smallest and largest CV (%)
+    cv_high: float
+    positive: bool              # every value above 0 (a log scale is possible)
+
+    @property
+    def multiplicative(self):
+        return (self.positive and self.span >= LOG_RANGE and LOG_SLOPE[0] <= self.slope <= LOG_SLOPE[1]
+                and self.r >= LOG_R)
+
+    @property
+    def additive(self):
+        return self.span >= LOG_RANGE and self.slope < LOG_SLOPE_ADDITIVE
+
+    def describe(self):
+        return (f"the SD grows with the mean (CV {self.cv_low:.0f}–{self.cv_high:.0f} % while the means span "
+                f"{_fmt_ratio(self.span)}-fold)")
+
+
+def spread(res):
+    """The Spread of a StatsResult's groups (None with fewer than 3 groups that have an SD)."""
+    if res is None or not res.descriptives:
+        return None
+    ds = [d for d in res.descriptives if d.n >= 2 and np.isfinite(d.mean) and np.isfinite(d.sd)
+          and d.mean > 0 and d.sd > 0]
+    if len(ds) < 3:
+        return None
+    lm = np.log([d.mean for d in ds])
+    ls = np.log([d.sd for d in ds])
+    if np.ptp(lm) == 0:
+        return None
+    slope = float(np.polyfit(lm, ls, 1)[0])
+    r = float(np.corrcoef(lm, ls)[0, 1]) if np.ptp(ls) > 0 else 0.0
+    cv = [100 * d.sd / d.mean for d in ds]
+    positive = all(np.isfinite(d.minimum) and d.minimum > 0 for d in res.descriptives)
+    return Spread(slope, r, float(np.exp(np.ptp(lm))), min(cv), max(cv), positive)
 
 
 def all_cells(res):
@@ -202,18 +256,43 @@ def hints(res, rerun=None, design=None):
                              "posthoc_type": st.PAIRED_POSTHOC, "grouped_analysis": st.GROUPED_SEPARATE_RAW},
                             "Use paired tests"))
 
+    # 1a. multiplicative values (SD grows with the mean): compare them on a log scale
+    sp = spread(res)
+    means = (s["test_type"] not in (MANN_WHITNEY, WILCOXON)) if k == 2 and not two_way else \
+        (two_way or s["anova_type"] not in st.NONPARAMETRIC_OMNIBUS)
+    log_fixes = False
+    if sp is not None and not res.log_scale and means and sp.multiplicative:
+        log_fixes = sp.cv_high / sp.cv_low < SD_RATIO
+        out.append(Hint(sp.describe()[0].upper() + sp.describe()[1:] + ": the values look multiplicative, as "
+                        "concentrations, activities, expression levels and counts usually are. On a log scale "
+                        "their SDs become similar, and effects are fold changes (ratios) instead of "
+                        "differences.", "info", {"log_scale": True}, "Use a log scale"))
+    if sp is not None and res.log_scale and sp.additive:
+        out.append(Hint(f"The SD does not grow with the mean (CV {sp.cv_low:.0f}–{sp.cv_high:.0f} %): on a log "
+                        "scale the groups with low values get the larger spread. Keep the log scale only if "
+                        "effects are fold changes by nature.", "info", {"log_scale": False},
+                        "Use the original scale"))
+
     # 1. the choice for grouped data changes the conclusion
     if grouped and rerun is not None and len(fams) > 1:
         out += _grouped_choice(res, s, rerun, two_way)
 
     # 2. unequal spread with a test that assumes equal variances
-    if two_way and not any(h.action == {"grouped_analysis": st.GROUPED_SEPARATE_RAW} for h in out):
-        ratio = all_cells(res).sd_ratio
+    if two_way and not log_fixes and not any(h.action == {"grouped_analysis": st.GROUPED_SEPARATE_RAW}
+                                            for h in out):
+        cells = all_cells(res)
+        ratio = cells.sd_ratio
         if ratio >= SD_RATIO:
-            out.append(Hint(f"SDs differ {_fmt_ratio(ratio)}-fold: separate tests per category use each "
-                            "category's own variance instead of a pooled one.", "warning", {"grouped_analysis": st.GROUPED_SEPARATE_RAW},
-                            "Use separate tests"))
-    if not two_way and not paired:
+            sds = [(x if x is not None and np.isfinite(x) else -1, n) for x, n in zip(cells.sd, cells.names)]
+            where = max(sds)[1]
+            scale = "On the log scale the" if res.log_scale else "The"
+            out.append(Hint(f"{scale} SDs differ {_fmt_ratio(ratio)}-fold between the cells (largest in "
+                            f"'{where}'): separate tests per category use each category's own variance instead "
+                            "of a pooled one." + (" A category at the background level of the assay often has "
+                                                  "the largest spread on a log scale; it can also be tested on "
+                                                  "its own." if res.log_scale else ""),
+                            "warning", {"grouped_analysis": st.GROUPED_SEPARATE_RAW}, "Use separate tests"))
+    if not two_way and not paired and not log_fixes:
         bad = [f for f in fams if f.sd_ratio >= SD_RATIO]
         if bad:
             f = max(bad, key=lambda f: f.sd_ratio)
@@ -331,7 +410,7 @@ def _grouped_choice(res, s, rerun, two_way):
 # ----------------------------------------------------------------------------
 
 def recommend(paired, ranks, k, compare=st.COMPARE_ALL, control=None, two_way=None, design=None,
-              superplot=False):
+              superplot=False, across=False, log=False):
     """Settings and reasons from the wizard's answers.
 
     paired: the same subjects in every group; ranks: rank-based (non-parametric) tests;
@@ -339,10 +418,13 @@ def recommend(paired, ranks, k, compare=st.COMPARE_ALL, control=None, two_way=No
     grouped data). A two-way ANOVA here is ordinary (independent values, means): paired or rank-based
     answers keep separate tests per category. design / superplot: a subjects or experiments column
     (``design()``) and whether to test the experiment means (SuperPlot); they add 'replicate' and
-    'kind' (graph settings) to the result."""
+    'kind' (graph settings) to the result. across: separate tests per category, corrected across the
+    categories as well (one family for the graph). log: compare the logarithms (fold changes; not with
+    ranks, which a log does not change)."""
     if two_way and (paired or ranks):
         two_way = False
-    s, why = {"comparisons": compare}, []
+    log = bool(log) and not ranks
+    s, why = {"comparisons": compare, "log_scale": log}, []
     if control is not None:
         s["control"] = control
     two = k <= 2
@@ -375,6 +457,10 @@ def recommend(paired, ranks, k, compare=st.COMPARE_ALL, control=None, two_way=No
                    + ("" if two else " Dunnett's T3 holds its false-positive rate with small groups (n = 3–6) "
                       "and is always at least as sensitive as Tamhane's T2; Games-Howell suits groups of "
                       "about 50 or more."))
+    if log:
+        why.append("On a log scale: the tests compare the logarithms of the values, so effects are fold changes "
+                   "(ratios of geometric means with their confidence intervals). This suits values whose SD "
+                   "grows with the mean, such as concentrations, activities, expression levels and counts.")
     if paired and "replicate" in s:
         why.append(f"Values are matched by '{s['replicate']}'.")
     if k > 2 or compare != st.COMPARE_ALL:
@@ -387,11 +473,16 @@ def recommend(paired, ranks, k, compare=st.COMPARE_ALL, control=None, two_way=No
         else:
             why.append(f"All {k * (k - 1) // 2} pairs are compared, corrected for that number.")
     if two_way is not None:
-        s["grouped_analysis"] = st.GROUPED_TWO_WAY if two_way else st.GROUPED_SEPARATE_RAW
+        s["grouped_analysis"] = (st.GROUPED_TWO_WAY if two_way else
+                                 st.GROUPED_SEPARATE_HOLM if across else st.GROUPED_SEPARATE_RAW)
         if two_way:
             why = why[1:]           # the tests for one category do not apply
             why.append("Grouped data: one two-way ANOVA tests both factors and their interaction, then compares "
                        "the groups within each category (Šídák), with the variance pooled over all cells.")
+        elif across:
+            why.append("Grouped data: a separate test in each category (its own variance), then corrected "
+                       "across the categories (Šídák; Holm-Šídák for two groups), so all comparisons of the "
+                       "graph form one family: the chance of any false positive on the graph stays at α.")
         else:
             why.append("Grouped data: a separate test in each category, each category on its own (its own "
                        "variance; the post-hoc test corrects within the category). For a screen of many "

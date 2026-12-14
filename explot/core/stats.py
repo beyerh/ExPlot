@@ -135,6 +135,16 @@ DEFAULT_SETTINGS = {
     'pairs': [],              # [[label1, label2], ...] for COMPARE_SELECTED
     'wilcoxon_zeros': ZEROS_WILCOXON,   # zero differences in Wilcoxon signed-rank tests
     'two_way_family': FAMILY_GRAPH,     # two-way ANOVA comparisons: corrected over the graph or per category
+    'log_scale': False,       # test the logarithms: effects are ratios (fold changes) of geometric means
+}
+
+# location differences that become ratios on a log scale (rank differences do not change)
+LOG_RATIO_NAMES = {
+    "Mean diff": "Ratio of geometric means",
+    "Mean of differences": "Geometric mean of ratios",
+    "Hodges-Lehmann difference": "Hodges-Lehmann ratio",
+    "Hodges-Lehmann median of differences": "Hodges-Lehmann median of ratios",
+    "Median diff": "Median of ratios",
 }
 
 
@@ -299,6 +309,8 @@ class Descriptive:
     median: float
     minimum: float
     maximum: float
+    geo_mean: float = NAN       # log scale only: geometric mean and geometric SD (a factor)
+    geo_sd: float = NAN
 
 
 def _provenance():
@@ -325,6 +337,7 @@ class StatsResult:
     warnings: list = field(default_factory=list)
     error: str = ""
     family_question: bool = False   # 3+ groups tested per category: the app asks how to define the family
+    log_scale: bool = False         # the tests compared logarithms; differences are ratios
 
     # --- lookup -----------------------------------------------------------
     def label(self, value):
@@ -407,6 +420,7 @@ class StatsResult:
             **({cat_col: self.label(d.category)} if grouped else {}),
             "Group": self.label(d.group), "n": d.n, "Mean": d.mean, "SD": d.sd,
             "SEM": d.sem, "Median": d.median, "Min": d.minimum, "Max": d.maximum,
+            **({"Geometric mean": d.geo_mean, "Geometric SD (factor)": d.geo_sd} if self.log_scale else {}),
         } for d in self.descriptives])
 
         levels = pd.DataFrame(significance_table(self.alpha), columns=["Symbol", "Meaning"])
@@ -2080,6 +2094,21 @@ def calculate_statistics(df, x_col, value_col, hue_col=None, settings=None,
     x_levels = _level_order(data[x_col], x_order)
     hue_levels = _level_order(data[hue_col], hue_order) if hue_col else []
 
+    raw_data = None
+    if s.get('log_scale') in (True, "True", "true", 1):
+        v = data[value_col]
+        bad = int(((v <= 0) & v.notna()).sum())
+        if bad:
+            res.error = (f"A log scale needs values above 0, but {bad} value{'s are' if bad > 1 else ' is'} 0 or "
+                         "below (for example after subtracting a background). Turn off 'Compare on a log scale' "
+                         "in Format › Statistics, or analyse the values before the subtraction.")
+            return res
+        raw_data = data.copy()
+        data[value_col] = np.log(v)
+        res.log_scale = True
+        if s['test_type'] == RATIO_PAIRED:          # already on a log scale: the paired t-test of the logs
+            s['test_type'] = "Paired t-test"
+
     def split(sub, col, levels):
         raw = {g: sub.loc[sub[col] == g, value_col].to_numpy(dtype=float) for g in levels}
         subj = {g: sub.loc[sub[col] == g, subject_col].to_numpy() for g in levels} if subject_col else None
@@ -2119,11 +2148,39 @@ def calculate_statistics(df, x_col, value_col, hue_col=None, settings=None,
         _analyze(res, raw, None, s, subj)
         _add_design_notes(res, s, 1)
 
+    if raw_data is not None:
+        _back_from_log(res, raw_data, x_col, hue_col, value_col)
     if not res.has_results and not res.error:
         res.error = "No statistical test could be performed (need at least two groups with data)."
     for n in dict.fromkeys(c.note for c in res.comparisons if c.note):
         res.notes.append(n)
     return res
+
+
+def _back_from_log(res, raw, x_col, hue_col, value_col):
+    """The tests ran on log values: descriptives of the original values (plus geometric mean and SD), and
+    differences and their CIs back-transformed to ratios (group 1 / group 2)."""
+    grouped = res.structure == 'grouped'
+    for i, d in enumerate(res.descriptives):
+        sel = (raw[x_col] == d.category) & (raw[hue_col] == d.group) if grouped else (raw[x_col] == d.group)
+        v = _clean(raw.loc[sel, value_col].to_numpy(dtype=float))
+        if not len(v):
+            continue
+        nd = _describe(d.category, d.group, v)
+        lv = np.log(v)
+        nd.geo_mean = float(np.exp(lv.mean()))
+        nd.geo_sd = float(np.exp(lv.std(ddof=1))) if len(v) > 1 else NAN
+        res.descriptives[i] = nd
+    for c in res.comparisons:
+        if c.difference_name in LOG_RATIO_NAMES:
+            c.difference_name = LOG_RATIO_NAMES[c.difference_name]
+            c.difference, c.ci_low, c.ci_high = (float(np.exp(x)) if np.isfinite(x) else x
+                                                 for x in (c.difference, c.ci_low, c.ci_high))
+        if c.effect_size_name in ("Cohen's d", "Cohen's dz", "Hedges' g"):
+            c.effect_size_name += " (log scale)"
+    res.notes.insert(0, "Log scale: the tests compare the logarithms of the values, so effects are fold changes. "
+                        "Differences are given as ratios (group 1 / group 2) of geometric means with their "
+                        f"{ci_label(res.alpha)}; a ratio of 1 means no difference.")
 
 
 def export_statistics(result, path):

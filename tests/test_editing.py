@@ -128,6 +128,49 @@ def test_sheets_unsaved_changes_and_autosave():
     w.save_project()
     assert not auto.exists()
     _close(w)
+def test_title_star_new_data_restore_defaults_and_marks():
+    w = _window()
+    assert w.windowTitle().startswith("*Untitled")          # unsaved: '*' before the name, as Inkscape
+    gp = w.graph_panel
+    # axis range, title and curve fit belong to one data set: newly pasted data start automatic
+    gp.set_state({"y_max": "50", "y_label": "Weight (g)", "y_numbers": "Scientific"})
+    w.fit_panel.enabled.setChecked(True)
+    _settle(w)
+    app.clipboard().setText("Dose\tResponse\n1\t2\n2\t4\n3\t5\n")
+    w.paste_sheet()
+    _settle(w)
+    s = gp.state()
+    assert s["y_max"] == "" and s["y_label"] == "" and not w.fit_panel.enabled.isChecked()
+    assert s["y_numbers"] == "Scientific"                    # the look stays
+    # Restore defaults of one tab
+    gp.set_state({"y_min": "1", "y_numbers": "Plain", "point_size": 9.0})
+    w.restore_tab("Axes")
+    s = gp.state()
+    assert s["y_min"] == "" and s["y_numbers"] == "Auto" and s["point_size"] == 9.0
+    w.restore_tab("Style")
+    assert gp.state()["point_size"] == 5.0
+    # mark lines carry their style; a click on one opens its row
+    gp.y_marks.set_marks([["3", "LOD", True, "Dotted", 2.0, "#ff0000"]])
+    gp._changed()
+    _settle(w)
+    line = next(a for a in w.fig.axes[0].get_children() if (a.get_gid() or "").startswith("explot:mark_y"))
+    assert line.get_linewidth() == 2.0 and line.get_gid() == "explot:mark_y_0"
+    _close(w)
+
+
+def test_failing_fit_still_draws_the_graph():
+    # a sigmoid fit to flat data cannot determine the EC50: before, its CI overflowed and no graph was drawn
+    rows = "\n".join(f"{x}\t{5 + 0.1 * ((i * 7) % 3 - 1)}" for i, x in enumerate([0.1, 0.3, 1, 3, 10, 30, 100] * 3))
+    w = _window("Dose\tResponse\n" + rows + "\n")
+    w.kind.setCurrentText("XY")
+    w.fit_panel.enabled.setChecked(True)
+    w.fit_panel.model.setCurrentText("Hill Binding")
+    _settle(w)
+    assert w.last_result is not None and not w.error_box.isVisible()
+    assert w.last_result.fit_report is not None
+    _close(w)
+
+
 def test_copied_svg_uses_a_pixel_grid_at_the_same_size():
     import re
     from matplotlib.figure import Figure
@@ -413,6 +456,15 @@ def test_every_statistics_setting_reaches_the_calculation():
         _settle(w)
         assert sp.method.text().startswith("<b>Dunnett</b>")
         assert w.last_result.stats.comparisons[0].test.startswith("Dunnett")
+        # the log scale: from a hint's action to the results, the saved state and back
+        sp.apply({"log_scale": True})
+        _settle(w)
+        assert sp.log.isChecked() and w.last_result.stats.log_scale
+        assert all(c.difference_name.startswith("Ratio") for c in w.last_result.stats.comparisons)
+        state = sp.state()
+        sp.apply({"log_scale": False})
+        sp.set_state(state)
+        assert sp.log.isChecked() and sp.settings()["log_scale"] is True
     finally:
         _close(w)
 

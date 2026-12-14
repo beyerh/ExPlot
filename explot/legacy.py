@@ -146,7 +146,7 @@ def load(path):
         "cap_size": {"Narrow": "Narrow", "Wide": "Wide", "Wider": "Wider", "None": "None"}.get(
             eb.get("errorbar_capsize"), "Default"),
         "error_up": bool(eb.get("upward_errorbar", True)), "show_points": bool(eb.get("show_stripplot", True)),
-        "outline": ({"black": "Black", "gray": "Grey", "grey": "Grey", "white": "White"}
+        "outline": ({"black": "Black", "gray": "Grey", "grey": "Grey", "white": "None"}
                     .get(_text(col.get("outline_color")).lower(), "Black") if col.get("bar_outline") else "None"),
         "point_colour": ("Custom" if col.get("strip_color_mode") == "Custom" else
                          "Black" if col.get("strip_black", True) or col.get("strip_color_mode") == "Black"

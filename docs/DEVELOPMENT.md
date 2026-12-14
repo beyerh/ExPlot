@@ -36,6 +36,22 @@ equal length. The default style "ExPlot" copies ExPlot 0.8: inward ticks, no tic
 bars, vertical category labels, legend in one row above the plot, black points
 (55 % opaque), black upward error bars, no bar outlines, circles without edges on XY
 graphs. Other styles (Classic, Offset axes, Boxed, Grid, Minimal) remain available.
+Bar outlines (bars and contingency bars) are drawn inside the bar, clipped to it at twice the line
+width (`plotting.inside_edges`), so the outer edge is exactly the value and the width; checked
+against Prism 9.5, which does the same (bars of 50 with 6 / 3 pt borders and none: outer tops all at
+50.0, white borders inside too, shortening the bar to 47.9). A centred edge made bars half a line
+width too tall. There is no white outline: it could only make the bar look shorter; gaps come from
+the bar width (projects from before 1.0 with a white outline open without one). Box and violin
+edges stay centred: they are read as lines, like the median. Error bands have no outline.
+Axis titles (`_wrap_titles`): a typed `\n` breaks the line, and a title longer than 1.15× its axis
+wraps at the axis length (never inside `$math$`). `_content_bbox` adds the full extent of the titles
+to the figure size: matplotlib's tight bbox leaves out their long direction, which cut long titles.
+Tick numbers: `number_formatter` (NUMBER_FORMATS, decimals); "Common factor" is matplotlib's
+ScalarFormatter with the power always taken out. New data (an opened or pasted sheet without graphs)
+keep the look of the graph on screen but start with the `settings.DATA_KEYS` (titles, ranges, steps,
+marks, breaks, shaded ranges) and the curve fit off. A failing fit never stops the graph: the error
+goes to the fit results (a parameter CI that overflowed, e.g. an EC50 the data do not determine, used
+to raise and leave the graph empty).
 
 **Format › Graph**: centre (mean/median), error bars (SD, SEM, 95% CI, range, IQR; upward only on bars),
 labels with math ($\mu$M), axis ranges and tick spacing, log axes, styles (Classic,
@@ -183,6 +199,17 @@ panels and changes a list or number only after you clicked it.
     pair has a gap); split-plot, the error of each X category from the subjects measured there.
     Friedman tests and paired two-group tests still need complete subjects; the notes now say how many
     were left out (before, the one-way paths dropped them silently).
+- Log scale (`log_scale`): `calculate_statistics` takes the natural log of the values before any test and
+  `_back_from_log` turns location differences and their CIs back into ratios (group 1 / group 2) and gives
+  the descriptives of the original values with geometric mean and SD. Rank differences are left alone (a
+  log does not change ranks); the ratio paired t-test is not logged twice. Checked against R on SEAP
+  reporter data (4 constructs × 3 light conditions, n = 3): `lm(log(v) ~ c*g)` type III F and emmeans
+  Tukey ratios per construct agree to 1e-6, Welch `t.test(log(v) ~ g)` to 1e-8. `advice.spread` relates
+  log SD to log mean over all cells (slope 0.6–1.4, r ≥ 0.7, means spanning ≥ 3-fold, all values > 0:
+  multiplicative, suggest the log scale; slope < 0.3: additive, question a log scale that is on). With the
+  log scale on, the SD-based hints use the log SDs and name the cell with the largest one: in the SEAP data
+  the construct at the assay background (CV 14–26 % against 6–15 %) still spreads 4.7-fold on the log
+  scale.
   - Split-plot with complete data: F and P agree with Prism (sphericity assumed) and R.
 - Instrument exports (`dataio.locate_table`, `read_excel_sheet`): files with metadata above the table
   (QuantStudio, Gen5, Tecan, CFX), `[Results]` sections, summary rows (Mean, SD …) below the data,

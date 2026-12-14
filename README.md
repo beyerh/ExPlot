@@ -173,9 +173,15 @@ heatmap, contingency table, Kaplan–Meier survival and estimation plots.
 - Comparisons: all pairs, each vs control, or only the pairs you choose
 - Grouped data: separate tests per category, each category on its own (default) or corrected across
   categories (suggested for screens of 5 or more categories), or two-way ANOVA with Šídák
-- **Which test?** asks a few questions about your experiment (independent or paired, which
-  comparisons, grouped data, means or ranks), shows what it sees in your data, and sets the tests;
-  the statistics guide with every test explained is one click away
+- Log scale for values that change by factors (concentrations, reporter activities, expression, counts):
+  every test of means runs on the logarithms and reports fold changes (ratios of geometric means with
+  CIs); ExPlot suggests it when the SD grows with the mean, and checks what is left after the transform
+- The **test wizard** asks a few questions about your experiment (independent or paired, which
+  comparisons, grouped data, means or ranks), shows what it sees in your data, and sets the tests.
+  A sketch of your own graph shows what each answer means: which values are replicates, which
+  values are paired, which comparisons are corrected together, and what a two-way ANOVA pools. It
+  also marks where to pay attention, such as unequal SDs or the chance of a false positive across
+  many categories. The statistics guide with every test explained is one click away
 - Hints in the results when something in the data speaks against the chosen test, for example
   unequal spread with an equal-variance test, a rank test that cannot reach significance with so
   few values, or grouped data where a two-way ANOVA would reach other conclusions; one click
@@ -206,12 +212,17 @@ heatmap, contingency table, Kaplan–Meier survival and estimation plots.
 - Error values from your own columns (e.g. SD from another program), one per Y column
 
 **Look:**
-- Size in cm with presets; the ExPlot style and others (Classic, Offset axes, Boxed, Grid, Minimal)
+- Size in cm (also shown in inches) with presets; the ExPlot style and others (Classic, Offset axes, Boxed, Grid, Minimal)
 - Colour palettes including colour-blind-safe ones (Okabe-Ito, Tol); your own palettes and a colour
   per group or category
-- Axis labels with superscript, subscript, Greek letters and symbols
-- Y-axis breaks, log axes (base 10, 2 or e), minor ticks, custom axis marks with reference lines,
-  shaded ranges and tolerance bands
+- Axis labels with superscript, subscript, Greek letters, symbols and line breaks; long titles wrap at
+  the axis length; category and group names in italic or bold, or formatted one by one
+- Tick numbers plain, with thousands separators, scientific (1×10⁵), as powers of 10 or with a common
+  factor (1, 2, 3 and ×10⁵ at the axis), with a chosen number of decimals
+- Y-axis breaks, log axes (base 10, 2 or e), minor ticks, custom axis marks with reference lines
+  (style, width and colour; click a line to edit it), shaded ranges and tolerance bands
+- Pictures of the symbols, lines, caps and fills in the Style choices; *Restore defaults* on each
+  Format tab
 
 **Figures:** the **Figure** tab arranges several graphs on one page with panel letters (A, a, A), …),
 lines up the plot areas and checks the width against common journal column widths. Panels stay

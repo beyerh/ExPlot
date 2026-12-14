@@ -30,6 +30,7 @@ def _n_text(result):
 
 
 def methods(spec, result):
+    from .core.stats import ci_label
     """A paragraph describing how this graph and its statistics were made."""
     if result is None:
         return citation()
@@ -59,6 +60,9 @@ def methods(spec, result):
         comps = list(dict.fromkeys(c.test for c in stres.comparisons if c.test))
         adj = [a for a in dict.fromkeys(c.adjustment for c in stres.comparisons if c.adjustment not in ("", "none"))
                if not any(str(a).split()[0] in str(t) for t in comps)]     # not already in the test's name
+        if stres.log_scale:
+            s.append("Values were log-transformed before testing; effects are reported as ratios of geometric "
+                     f"means with {ci_label(stres.alpha)}s.")
         if tests:
             s.append(f"Groups were compared with {_join(tests)}"
                      + (f", followed by {_join(comps)}" if comps else "") + ".")

@@ -108,7 +108,9 @@ class StatsPanel(QWidget):
         self.enabled = QCheckBox("Run statistics and mark significance", checked=True)
         top = QHBoxLayout()
         top.addWidget(self.enabled, 1)
-        guide = QToolButton(text="Which test?", toolTip="A short guide to choosing a statistical test")
+        guide = QToolButton(text="Test wizard…",
+                            toolTip="A few questions about your experiment choose the tests, with a sketch "
+                                    "of your graph")
         guide.clicked.connect(self.guide_requested)
         top.addWidget(guide)
         lay.addLayout(top)
@@ -131,6 +133,12 @@ class StatsPanel(QWidget):
                               "differences and then left out of the signed ranks (Pratt's method, also used by "
                               "R). Without zero differences both give the same result.")
         self.alpha = QDoubleSpinBox(minimum=0.001, maximum=0.2, singleStep=0.01, decimals=3, value=0.05)
+        self.log = QCheckBox("Compare on a log scale (fold changes)")
+        self.log.setToolTip("The tests compare the logarithms of the values, and differences become ratios "
+                            "(fold changes) of geometric means. Suits values whose SD grows with the mean: "
+                            "concentrations, enzyme or reporter activities, expression levels, counts, titers. "
+                            "Needs values above 0. The graph keeps the original values. Rank tests give the "
+                            "same result on either scale.")
         self._situation = None          # what the shown data needs (set_situation): None = everything applies
         self.pipeline = QLabel(objectName="pipeline", wordWrap=True, textFormat=Qt.RichText)
         self.pipeline.setToolTip("The tests run on the groups shown now. Settings that do not apply to them "
@@ -143,6 +151,7 @@ class StatsPanel(QWidget):
         form.addRow("Zero differences", self.zeros)
         form.addRow("Grouped data", self.grouped)
         form.addRow("Family", self.family)
+        form.addRow("Scale", self.log)
         form.addRow("Alpha", self.alpha)
         self.tests_form = form
         self._tips = {w: w.toolTip() for w in (self.ttest, self.alternative, self.anova, self.grouped, self.zeros,
@@ -186,7 +195,7 @@ class StatsPanel(QWidget):
                   self.bracket_style, self.one_sample, self.zeros, self.family):
             w.currentTextChanged.connect(self._changed)
         self.ref_value.editingFinished.connect(self._changed)
-        for w in (self.enabled, self.show_ns):
+        for w in (self.enabled, self.show_ns, self.log):
             w.toggled.connect(self._changed)
         self.alpha.valueChanged.connect(self._changed)
         self.pairs.itemChanged.connect(self._changed)
@@ -354,14 +363,14 @@ class StatsPanel(QWidget):
                 "comparisons": self.compare.currentText(), "control": self.control.currentText() or None,
                 "pairs": pairs, "ref_value": self.ref_value.text().strip(),
                 "one_sample_test": self.one_sample.currentText(), "wilcoxon_zeros": self.zeros.currentText(),
-                "two_way_family": self.family.currentText()}
+                "two_way_family": self.family.currentText(), "log_scale": self.log.isChecked()}
 
     def apply(self, changes):
         """Set some settings (from advice or the test wizard) and redraw once."""
         widgets = {"test_type": self.ttest, "alternative": self.alternative, "anova_type": self.anova,
                    "posthoc_type": self.posthoc, "grouped_analysis": self.grouped, "comparisons": self.compare,
                    "two_way_family": self.family}
-        blocked = list(widgets.values()) + [self.control, self.enabled]
+        blocked = list(widgets.values()) + [self.control, self.enabled, self.log]
         for w in blocked:
             w.blockSignals(True)
         try:
@@ -371,6 +380,8 @@ class StatsPanel(QWidget):
                     w.setCurrentText(str(changes[key]))
             if changes.get("control") is not None and self.control.findText(str(changes["control"])) >= 0:
                 self.control.setCurrentText(str(changes["control"]))
+            if "log_scale" in changes:
+                self.log.setChecked(bool(changes["log_scale"]))
         finally:
             for w in blocked:
                 w.blockSignals(False)
@@ -415,6 +426,7 @@ class StatsPanel(QWidget):
         self.alpha.setValue(float(s.get("alpha_level", 0.05)))
         self.enabled.setChecked(bool(s.get("enabled", True)))
         self.show_ns.setChecked(bool(s.get("show_ns", False)))
+        self.log.setChecked(bool(s.get("log_scale", False)))
         self.family_asked = bool(s.get("family_asked", False))
         self._pending = s   # control / pairs are applied once the groups are known
         if s.get("control"):
@@ -648,8 +660,7 @@ class FitPanel(QWidget):
         for r in range(self.table.rowCount()):
             p = params.get(self.table.item(r, 0).text())
             if p:
-                if p.get("start") is not None:
-                    self.table.item(r, 1).setText(f"{p['start']:g}")
+                self.table.item(r, 1).setText("" if p.get("start") is None else f"{p['start']:g}")
                 self.table.item(r, 2).setCheckState(Qt.Checked if p.get("fixed") else Qt.Unchecked)
                 self.table.item(r, 3).setCheckState(Qt.Checked if p.get("shared") else Qt.Unchecked)
                 for c, key in ((4, "min"), (5, "max")):
@@ -899,10 +910,12 @@ class GraphPanel(QWidget):
         self.cat_box, form = form_box("Categories")
         self.x_order = OrderList()
         self.group_order = OrderList()
-        form.addRow(muted("Drag to reorder, untick to hide, double-click to rename."))
+        form.addRow(muted("Drag to reorder, untick to hide, double-click to rename, right-click to format one "
+                          "name (italic, sub- and superscript)."))
         def with_sort(lst):
             row = QHBoxLayout()
             row.addWidget(lst, 1)
+            tools = QVBoxLayout()
             b = QToolButton(text="Sort")
             b.setToolTip("Sort these categories (names and hidden ones are kept)")
             b.setPopupMode(QToolButton.InstantPopup)
@@ -915,7 +928,13 @@ class GraphPanel(QWidget):
             m.aboutToShow.connect(lambda m=m: [a.setEnabled(bool(getattr(lst, "_values", {})))
                                                for a in m.actions() if a.text().startswith("Mean")])
             b.setMenu(m)
-            row.addWidget(b, 0, Qt.AlignTop)
+            tools.addWidget(b)
+            fonts = QHBoxLayout()
+            fonts.addWidget(lst.italic)
+            fonts.addWidget(lst.bold)
+            tools.addLayout(fonts)
+            tools.addStretch(1)
+            row.addLayout(tools)
             return row
         self.x_order_row, self.group_order_row = with_sort(self.x_order), with_sort(self.group_order)
         form.addRow("X", self.x_order_row)
@@ -936,7 +955,7 @@ class GraphPanel(QWidget):
                   LabelField("column name", "Y-axis label", True, look)]
         self.title, self.x_label, self.y_label = (f.line for f in fields)
         self.x_label.setToolTip("Aa: superscript, subscript, Greek, units. Or type $...$, e.g. "
-                                "Concentration ($\\mu$M), Rate (s$^{-1}$)")
+                                "Concentration ($\\mu$M), Rate (s$^{-1}$). Long titles wrap at the axis length; \\n starts a new line.")
         self.y_label.setToolTip(self.x_label.toolTip())
         form.addRow("Title", fields[0])
         form.addRow("X axis", fields[1])
@@ -978,11 +997,29 @@ class GraphPanel(QWidget):
             return row
         self.y_log_base, self.x_log_base = combo(P.LOG_BASES), combo(P.LOG_BASES)
 
+        def numbers_row(fmt, dec):
+            fmt.setToolTip("How the numbers at the ticks are written: Plain 100000, Thousands separator "
+                           "100,000, Scientific 1×10⁵, Power of 10 10⁵, Common factor: 1, 2, 3 at the ticks "
+                           "and ×10⁵ once at the end of the axis.")
+            dec.setToolTip("Decimals of the tick numbers ('auto': as many as the ticks need).")
+            dec.setMaximumWidth(80)
+            row = QHBoxLayout()
+            row.addWidget(fmt, 1)
+            row.addWidget(QLabel("decimals"))
+            row.addWidget(dec)
+            fmt.currentTextChanged.connect(self._changed)
+            dec.valueChanged.connect(self._changed)
+            return row
+        self.y_numbers, self.x_numbers = combo(P.NUMBER_FORMATS), combo(P.NUMBER_FORMATS)
+        self.y_decimals, self.x_decimals = (QSpinBox(minimum=-1, maximum=6, value=-1, specialValueText="auto")
+                                            for _ in range(2))
+
         self.y_axis_box, form = form_box("Y axis")
         self.log_y_row = log_row(self.log_y, self.y_log_base)
         form.addRow(self.log_y_row)
         form.addRow("Range", pair(self.y_min, self.y_max, ("minimum", "maximum")))
         form.addRow("Step / minor", pair(self.y_step, self.y_minor, ("major tick interval", self.y_minor.toolTip())))
+        form.addRow("Numbers", numbers_row(self.y_numbers, self.y_decimals))
         form.addRow("Marks", self.y_marks)
         self.y_form = form
         lay.addWidget(self.y_axis_box)
@@ -994,6 +1031,8 @@ class GraphPanel(QWidget):
         form.addRow("Range", self.x_range_row)
         self.x_ticks_row = pair(self.x_step, self.x_minor, ("major tick interval", self.x_minor.toolTip()))
         form.addRow("Step / minor", self.x_ticks_row)
+        self.x_numbers_row = numbers_row(self.x_numbers, self.x_decimals)
+        form.addRow("Numbers", self.x_numbers_row)
         form.addRow("Marks", self.x_marks)
         self.x_form = form
         lay.addWidget(self.x_axis_box)
@@ -1008,7 +1047,21 @@ class GraphPanel(QWidget):
         self.cat_ticks.setToolTip("Ticks at the categories. 'As graph type': none under bars, shown for "
                                   "box, violin and scatter dot graphs.")
         form.addRow("Direction", self.tick_dir)
-        form.addRow("Length", pair(self.tick_len, self.minor_len, ("major ticks", "minor ticks")))
+        tl = QHBoxLayout()
+        for text, w, tip in (("major", self.tick_len, "Length of the major ticks (the ones with numbers)."),
+                             ("minor", self.minor_len, "Length of the minor ticks. Minor ticks are off in the "
+                                                       "ExPlot and Grid styles; turn them on with 'Step / minor' "
+                                                       "in the axis boxes above (log axes always have them).")):
+            lab = QLabel(text)
+            lab.setObjectName("muted")
+            w.setToolTip(tip)
+            w.setMaximumWidth(80)
+            tl.addWidget(lab)
+            tl.addWidget(w)
+        tl.addStretch(1)
+        self.minor_label = tl.itemAt(2).widget()
+        form.addRow("Length", tl)
+        form.addRow(muted("Ticks are as thick as the axis lines: Style › Line width."))
         form.addRow("At categories", self.cat_ticks)
         self.ticks_form = form
         for w in (self.tick_dir, self.cat_ticks):
@@ -1204,9 +1257,8 @@ class GraphPanel(QWidget):
         form.addRow("Position", self.legend)
         self.legend_cols = QSpinBox(minimum=0, maximum=8, value=0, specialValueText="auto")
         form.addRow("Columns", self.legend_cols)
-        lay.addWidget(self.legend_box)
 
-        self.detail_box, form = form_box("Bars, points and lines", collapsed=True)
+        self.detail_box, form = form_box("Bars, points and lines")
         self.bar_width = QSpinBox(minimum=30, maximum=130, singleStep=5, value=100, suffix=" %")
         self.bar_width.setToolTip("Width of the bars, relative to ExPlot's spacing (100 %). Narrower bars leave "
                                   "wider gaps (ExPlot 0.8: 'bar gap multiplier').")
@@ -1263,6 +1315,21 @@ class GraphPanel(QWidget):
         self.xy_line.currentTextChanged.connect(self._changed)
         self.detail_form = form
         lay.addWidget(self.detail_box)
+        lay.addWidget(self.legend_box)          # after the bars and points, which change more often
+
+        from . import previews as pv
+        pv.decorate(self.point_marker, pv.marker)
+        pv.decorate(self.xy_markers, lambda n: pv.marker(n, self.xy_hollow.isChecked()))
+        self.xy_hollow.toggled.connect(
+            lambda on: pv.decorate(self.xy_markers, lambda n: pv.marker(n, on)))
+        pv.decorate(self.xy_line, pv.line)
+        pv.decorate(self.cap_size, lambda n: pv.cap(n, P.CAP_SIZES[n]))
+        pv.decorate(self.outline, pv.outline)
+        pv.decorate(self.bar_style, pv.bar_style)
+        pv.decorate(self.point_colour, pv.dots)
+        pv.decorate(self.error_colour, pv.error_colour)
+        pv.decorate(self.violin_inner, pv.violin)
+        pv.decorate(self.tick_dir, pv.ticks)
 
         box, form = form_box("Text")
         self.font = font_combo()
@@ -1275,6 +1342,16 @@ class GraphPanel(QWidget):
         size.addWidget(self.width)
         size.addWidget(QLabel("×"))
         size.addWidget(self.height)
+        self.size_inch = QLabel()
+        self.size_inch.setToolTip("The same size in inches (ExPlot 0.8 used 1.5 × 1.5 in).")
+        size.addWidget(self.size_inch)
+        size.addStretch(1)
+
+        def show_inch(*_):
+            self.size_inch.setText(f"= {self.width.value() / 2.54:.2f} × {self.height.value() / 2.54:.2f} in")
+        for w in (self.width, self.height):
+            w.valueChanged.connect(show_inch)
+        show_inch()
         form.addRow("Font", self.font)
         form.addRow("Font size", self.font_size)
         self.star_scale = QSpinBox(minimum=50, maximum=200, singleStep=10, value=120, suffix=" %")
@@ -1287,7 +1364,7 @@ class GraphPanel(QWidget):
         form.addRow("Plot area", self.size_preset)
         form.addRow("Width × height", size)
         form.addRow(muted("The size of the plot area (the axes). Labels and legend add space around it, so "
-                          "3.8 × 3.8 cm gives axes of equal length. Drawn at real print size."))
+                          "3.8 × 3.8 cm (1.5 × 1.5 in, as ExPlot 0.8) gives axes of equal length. Drawn at real print size."))
         lays["Graph"].insertWidget(1, size_box)      # right after Type
         for pl in lays.values():
             pl.addStretch(1)
@@ -1427,7 +1504,7 @@ class GraphPanel(QWidget):
         numeric_x = xy or kind in ("Histogram", "Survival")
         why_x = ("For graphs with numbers on the X axis (XY, histogram, survival). "
                  "Here the X axis holds categories: order them in Format › Data › Categories.")
-        for row in (self.x_range_row, self.x_ticks_row, self.x_marks):
+        for row in (self.x_range_row, self.x_ticks_row, self.x_numbers_row, self.x_marks):
             av(self.x_form, row, numeric_x, why_x)
         av(self.x_form, self.log_x_row, xy, XYONLY)
         av(self.x_form, self.label_angle, kind in ("Bar", "Box", "Violin", "Scatter dot", "Contingency",
@@ -1456,6 +1533,12 @@ class GraphPanel(QWidget):
                   self.tol_x_max):
             w.setEnabled(tol_ok and self.tol_band.isChecked())
 
+        # minor ticks: only with a style that has them, a log axis, or minor ticks set per axis
+        from .. import plotting as P
+        has_minor = (P.STYLES.get(self.style.currentText(), {}).get("minor", False) or self.log_x.isChecked()
+                     or self.log_y.isChecked() or self.x_minor.value() > 0 or self.y_minor.value() > 0)
+        self.minor_len.setEnabled(has_minor)
+        self.minor_label.setEnabled(has_minor)
         # --- Style tab: details that belong to one graph type stay hidden
         self.detail_box.setVisible(categorical or xy or kind in ("Contingency", "Estimation"))
         f = self.detail_form
@@ -1760,45 +1843,63 @@ class MarksButton(QPushButton):
         self.marks = [list(m) for m in (marks or [])]
         self._caption()
 
-    def edit(self):
+    def edit(self, row=None):
+        """The marks of this axis; ``row``: the mark whose line was clicked in the graph."""
         from PySide6.QtWidgets import QDialog, QDialogButtonBox
+        from .. import plotting as P
         dlg = QDialog(self)
         dlg.setWindowTitle(f"Marks on the {self.axis_name} axis")
         lay = QVBoxLayout(dlg)
         lay.addWidget(muted("Value: where the mark goes. Label: its text (blank: the number; $...$ for "
-                            "formatting, e.g. t$_{1/2}$). Line: a dashed line across the plot."))
-        table = QTableWidget(0, 3)
-        table.setHorizontalHeaderLabels(["Value", "Label", "Line"])
+                            "formatting, e.g. t$_{1/2}$). Line: a line across the plot, by default dashed, as "
+                            "thick as the axis lines and black like the ticks (width 'axes': Style › Line "
+                            "width). Click a line in the graph to come back here."))
+        table = QTableWidget(0, 6)
+        table.setHorizontalHeaderLabels(["Value", "Label", "Line", "Style", "Width", "Colour"])
         table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         table.verticalHeader().hide()
+        from . import previews as pv
 
         def add(m=("", "", True)):
+            mk = P.parse_marks([["0", *m[1:]]])[0] if len(m) > 1 else P.Mark(0.0, line=True)
             r = table.rowCount()
             table.insertRow(r)
             table.setItem(r, 0, QTableWidgetItem(str(m[0])))
-            table.setItem(r, 1, QTableWidgetItem(str(m[1])))
+            table.setItem(r, 1, QTableWidgetItem(mk.label))
             chk = QTableWidgetItem()
             chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-            chk.setCheckState(Qt.Checked if (len(m) > 2 and m[2]) else Qt.Unchecked)
+            chk.setCheckState(Qt.Checked if mk.line else Qt.Unchecked)
             table.setItem(r, 2, chk)
+            style = combo(P.MARK_LINES, mk.style)
+            pv.decorate(style, pv.line)
+            width = QDoubleSpinBox(minimum=0, maximum=6, singleStep=0.25, value=mk.width, specialValueText="axes",
+                                   suffix=" pt")
+            colour = ColourButton(mk.colour)
+            table.setCellWidget(r, 3, style)
+            table.setCellWidget(r, 4, width)
+            table.setCellWidget(r, 5, colour)
         for m in self.marks:
             add(m)
         if not self.marks:
             add()
+        table.resizeColumnsToContents()
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        if row is not None and 0 <= row < table.rowCount():
+            table.selectRow(row)
         lay.addWidget(table)
-        row = QHBoxLayout()
+        buttons = QHBoxLayout()
         b_add, b_del = QPushButton("Add"), QPushButton("Remove")
         b_add.clicked.connect(lambda: add())
         b_del.clicked.connect(lambda: table.removeRow(table.currentRow()) if table.currentRow() >= 0 else None)
-        row.addWidget(b_add)
-        row.addWidget(b_del)
-        row.addStretch(1)
-        lay.addLayout(row)
+        buttons.addWidget(b_add)
+        buttons.addWidget(b_del)
+        buttons.addStretch(1)
+        lay.addLayout(buttons)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
         lay.addWidget(bb)
-        dlg.resize(420, 300)
+        dlg.resize(640, 300)
         if dlg.exec() != QDialog.Accepted:
             return
         marks = []
@@ -1807,7 +1908,8 @@ class MarksButton(QPushButton):
             if not v:
                 continue
             marks.append([v, table.item(r, 1).text() if table.item(r, 1) else "",
-                          table.item(r, 2).checkState() == Qt.Checked])
+                          table.item(r, 2).checkState() == Qt.Checked, table.cellWidget(r, 3).currentText(),
+                          table.cellWidget(r, 4).value(), table.cellWidget(r, 5).colour])
         self.set_marks(marks)
         self.changed.emit()
 
@@ -1826,6 +1928,33 @@ class OrderList(QListWidget):
         self._filling = False
         self.model().rowsMoved.connect(lambda *_: self._emit())
         self.itemChanged.connect(lambda *_: self._emit())
+        self.italic, self.bold = QToolButton(text="I", checkable=True), QToolButton(text="B", checkable=True)
+        for b, tip, prop in ((self.italic, "Italic names (e.g. genes, species)", "setItalic"),
+                             (self.bold, "Bold names", "setBold")):
+            b.setToolTip(tip + " on the axis or in the legend. Right-click a name for its own formatting.")
+            f = b.font()
+            getattr(f, prop)(True)
+            b.setFont(f)
+            b.toggled.connect(lambda *_: self._emit())
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._menu)
+
+    def _menu(self, pos):
+        it = self.itemAt(pos)
+        if it is None:
+            return
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        m.addAction("Format name…", lambda: self.format_item(it))
+        m.addAction("Rename", lambda: self.editItem(it))
+        m.exec(self.mapToGlobal(pos))
+
+    def format_item(self, it):
+        """Italic, bold, sub- and superscript or Greek letters in one name (the label editor)."""
+        from .label_editor import LabelEditor
+        dlg = LabelEditor(it.text(), title=f"name of '{it.data(Qt.UserRole)}'", parent=self)
+        if dlg.exec():
+            it.setText(dlg.text() or it.data(Qt.UserRole))
 
     def _emit(self):
         if not self._filling:
@@ -1869,10 +1998,19 @@ class OrderList(QListWidget):
                 rename[lv] = it.text()
         if not self.count():
             return self._cfg
-        return {"order": order, "hidden": hidden, "rename": rename}
+        out = {"order": order, "hidden": hidden, "rename": rename}
+        if self.italic.isChecked():
+            out["italic"] = True
+        if self.bold.isChecked():
+            out["bold"] = True
+        return out
 
     def set_state(self, cfg):
         self._cfg = dict(cfg or {})
+        for b, key in ((self.italic, "italic"), (self.bold, "bold")):
+            b.blockSignals(True)
+            b.setChecked(bool(self._cfg.get(key)))
+            b.blockSignals(False)
         if cfg is None:
             self.clear()
             return

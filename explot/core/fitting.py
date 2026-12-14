@@ -324,8 +324,12 @@ class FitResult:
         for i in self.positive_params():
             v, se = self.popt[i], self.perr[i]
             if v > 0 and np.isfinite(se) and not self.fixed[i]:
-                f = math.exp(t * se / v)            # delta method: SE(ln v) = SE(v) / v
-                lo[i], hi[i] = v / f, v * f
+                z = t * se / v                      # delta method: SE(ln v) = SE(v) / v
+                if z > 700:                         # unbounded: the data do not determine the parameter
+                    lo[i], hi[i] = 0.0, float("inf")
+                else:
+                    f = math.exp(z)
+                    lo[i], hi[i] = v / f, v * f
         return lo, hi
 
 

@@ -8,6 +8,8 @@ it in Summary and Full report.  Clicking a comparison outlines its bracket on th
 
 import math
 
+import numpy as np
+
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QPainter
 from PySide6.QtWidgets import (
@@ -546,6 +548,9 @@ class ResultsView(QWidget):
             chips.append((f"Paired by {subj}", "Values are matched by this column"))
         if s.structure == "grouped":
             chips.append((f"Within each {s.x_label or s.x_col}", "Groups are compared within each category"))
+        if s.log_scale:
+            chips.append(("Log scale: ratios", "The tests compare the logarithms of the values; differences are "
+                          "fold changes (group 1 / group 2) of geometric means"))
         methods = adjustments(s)
         if s.comparisons:
             chips.append((f"Asterisks: adjusted p ({', '.join(methods)})" if methods else "Asterisks: p (one comparison)",
@@ -561,7 +566,8 @@ class ResultsView(QWidget):
             self._note(self.notes, n)
         grouped = s.structure == "grouped"
         cols = ([("Category", "text")] if grouped else []) + [
-            ("Comparison", "text"), ("Difference", "num"), (ci_label(s.alpha), "num"), (p_title(s), "p"), ("", "badge")]
+            ("Comparison", "text"), ("Ratio" if s.log_scale else "Difference", "num"), (ci_label(s.alpha), "num"),
+            (p_title(s), "p"), ("", "badge")]
         rows = []
         for k, c in enumerate(s.comparisons):
             ci = f"{num(c.ci_low, 3)}, {num(c.ci_high, 3)}" if _finite(c.ci_low) else ""
@@ -695,7 +701,8 @@ class ResultsView(QWidget):
         grouped = s.structure == "grouped"
         cat = [("Category", "text")] if grouped else []
         cols = cat + [("Comparison", "text"), ("Test", "same"), ("n", "text"), ("Statistic", "num"),
-                      ("df", "num"), ("Difference", "num"), (ci_label(s.alpha), "num"), ("Effect size", "num"),
+                      ("df", "num"), ("Ratio" if s.log_scale else "Difference", "num"), (ci_label(s.alpha), "num"),
+                      ("Effect size", "num"),
                       (p_title(s), "p"), ("p unadjusted", "p"), ("Adjusted by", "same"), ("", "badge"), ("Note", "text")]
         rows = []
         for k, c in enumerate(s.comparisons):
@@ -715,14 +722,18 @@ class ResultsView(QWidget):
         _p_tip(self.cmp_table, s)
         if s.comparisons and any(c.difference_name for c in s.comparisons):
             name = next(c.difference_name for c in s.comparisons if c.difference_name)
-            self.cmp_table.horizontalHeaderItem(len(cat) + 5).setToolTip(f"{name} (group 1 − group 2)")
+            self.cmp_table.horizontalHeaderItem(len(cat) + 5).setToolTip(
+                f"{name} (group 1 / group 2)" if s.log_scale else f"{name} (group 1 − group 2)")
         self.cmp_table.setToolTip("\n".join(f"{k}: {v}" for k, v in self.cmp_table.uniform.items() if v))
         dcols = cat + [("Group", "text"), ("n", "num"), ("Mean", "num"), ("SD", "num"), ("SEM", "num"),
                        ("Median", "num"), ("Min", "num"), ("Max", "num")]
         drows = [(([s.label(d.category)] if grouped else []) + [
             s.label(d.group), (str(d.n), d.n), (num(d.mean), d.mean), (num(d.sd), d.sd), (num(d.sem), d.sem),
-            (num(d.median), d.median), (num(d.minimum), d.minimum), (num(d.maximum), d.maximum)], None)
+            (num(d.median), d.median), (num(d.minimum), d.minimum), (num(d.maximum), d.maximum)]
+            + ([(num(d.geo_mean), d.geo_mean), (num(d.geo_sd, 3), d.geo_sd)] if s.log_scale else []), None)
             for d in s.descriptives]
+        if s.log_scale:
+            dcols += [("Geo. mean", "num"), ("Geo. SD ×", "num")]
         self.desc_table.fill(dcols, drows)
 
     # curve fit
@@ -746,13 +757,21 @@ class ResultsView(QWidget):
                 self._note(self.fit_notes, f"{name + ': ' if name else ''}fit failed: {g.error}", "error")
                 continue
             lo, hi = r.param_ci(level)
+            loose = []
             for i, p in enumerate(r.param_names):
                 fixed = r.fixed[i]
-                ci = "" if fixed or not r.cov_ok else f"{num(lo[i])}, {num(hi[i])}"
+                ci = "" if fixed or not r.cov_ok else f"{num(lo[i])}, {num(hi[i]) or '∞'}"
+                if not fixed and r.cov_ok and (not np.isfinite(hi[i]) or not np.isfinite(r.perr[i])):
+                    loose.append(p)
                 status = "fixed" if fixed else ("shared" if p in f.shared else "")
                 prow.append(([name, p, (num(r.popt[i], 5), r.popt[i]),
                               ("" if fixed or not r.cov_ok else num(r.perr[i], 3), r.perr[i]), (ci, ci), status],
                              None))
+            if loose or not r.cov_ok:
+                what = ", ".join(loose) if loose else "the parameters"
+                self._note(self.fit_notes, f"{name + ': ' if name else ''}the data do not determine {what}. Fix "
+                           "it to a known value (e.g. a Hill slope of 1) or enter start values in Format › Curve "
+                           "fit, or choose a simpler model.", "warning")
             grow.append(([name, (num(r.r_squared, 4), r.r_squared), (num(r.sy_x, 4), r.sy_x), (str(r.n), r.n),
                           (str(r.dof), r.dof)], None))
             if g.band_hidden:

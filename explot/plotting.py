@@ -47,11 +47,11 @@ LEGEND_POSITIONS = ["Top", "Right", "Bottom", "Inside (best)", "Upper left", "Up
                     "Lower right", LEGEND_DRAGGED, "None"]
 BREAK_MARKS = ["Connected", "Diagonal", "None"]
 CAP_SIZES = {"Default": 0.5, "Narrow": 0.2, "Wide": 0.7, "Wider": 1.0, "None": 0.0}
-OUTLINES = ["None", "Black", "Grey", "White", "Group colour"]
+OUTLINES = ["None", "Black", "Grey", "Group colour"]    # no white: the bar width sets the gaps
 POINT_COLOURS = ["Black", "Group colour", "Grey", "White", "Custom"]
 POINT_MARKERS = {"Circles": "o", "Squares": "s", "Triangles": "^", "Diamonds": "D"}
 VIOLIN_INNER = ["Quartile lines", "Box", "None"]
-_OUTLINE_RGB = {"Black": "black", "Grey": "#808080", "White": "white"}
+_OUTLINE_RGB = {"Black": "black", "Grey": "#808080"}  # "White" (before 1.0): drawn as no outline
 ERROR_COLOURS = ["Black", "Group colour"]
 XY_MARKERS = ["Circles", "Squares", "Triangles", "Diamonds", "Different shapes"]
 XY_LINES = ["Solid", "Dashed", "Dotted", "Dash-dot", "Different styles"]
@@ -167,6 +167,10 @@ class PlotSpec:
     cat_ticks: str = "As graph type"             # ticks on the category axis (CAT_TICKS)
     x_minor: int = -1                            # minor ticks between major ticks (-1: as the style)
     y_minor: int = -1
+    x_numbers: str = "Auto"                      # tick label format (NUMBER_FORMATS)
+    y_numbers: str = "Auto"
+    x_decimals: int = -1                         # decimals of the tick labels (-1: as needed)
+    y_decimals: int = -1
     x_marks: list = field(default_factory=list)  # custom marks [[position, label, line], ...]
     y_marks: list = field(default_factory=list)
     break_from: float = None
@@ -369,6 +373,8 @@ def error_label(spec):
 GRIDS = ["As style", "None", "Horizontal lines", "Vertical lines", "Both"]
 FRAMES = ["As style", "Left and bottom", "Box"]
 TICK_DIRS = ["As style", "Out", "In", "Across"]
+# tick labels: "Common factor" writes 1, 2, 3 at the ticks and ×10⁵ once at the end of the axis
+NUMBER_FORMATS = ["Auto", "Plain", "Thousands separator", "Scientific", "Power of 10", "Common factor"]
 CAT_TICKS = ["As graph type", "Show", "Hide"]
 LOG_BASES = ["10", "2", "e"]
 
@@ -426,6 +432,7 @@ def _style(ax, spec):
             if not log and axis.get_scale() == "linear":
                 axis.set_minor_locator(NullLocator())
     _minor_ticks(ax, spec)
+    _number_format(ax, spec)
     cat_axis = "y" if spec.horizontal else "x"
     if spec.cat_ticks == "Hide" or (spec.cat_ticks == "As graph type" and spec.kind in ("Bar", "Contingency")):
         if spec.kind in CATEGORICAL + ("Contingency",):    # ExPlot: no ticks under the bars
@@ -447,6 +454,101 @@ def _value_axis_is_x(spec):
     return spec.horizontal and spec.kind in CATEGORICAL
 
 
+def _name_fonts(ax, spec):
+    """Italic / bold names of the categories (on their axis) and of the groups (in the legend)."""
+    ax = _real(ax)
+    cats = spec.categories or {}
+    x_cfg, g_cfg = cats.get("x") or {}, cats.get("group") or {}
+
+    def apply(texts, cfg):
+        for t in texts:
+            if cfg.get("italic"):
+                t.set_fontstyle("italic")
+            if cfg.get("bold"):
+                t.set_fontweight("bold")
+    if spec.kind in CATEGORICAL + ("Contingency", "Estimation"):
+        apply(ax.get_yticklabels() if spec.horizontal else ax.get_xticklabels(), x_cfg)
+    for a in ax.figure.axes:
+        leg = a.get_legend()
+        if leg is not None:
+            apply(leg.get_texts(), g_cfg)
+
+
+def _decimals_needed(locs):
+    """Fewest decimals that write every tick differently (0.5, 1.0, 1.5 -> 1)."""
+    locs = [v for v in locs if np.isfinite(v)]
+    for d in range(0, 7):
+        if len({round(v, d) for v in locs}) == len(locs) and all(abs(round(v, d) - v) < 1e-9 * max(1, abs(v))
+                                                                 for v in locs):
+            return d
+    return 6
+
+
+def _sci(v, d=None, short=True):
+    """1.5×10⁵ (and 10⁵ for a power of ten) in mathtext; d decimals of the mantissa (None: as needed)."""
+    if v == 0:
+        return "0"
+    e = int(np.floor(np.log10(abs(v)) + 1e-12))
+    m = v / 10 ** e
+    if short and abs(abs(m) - 1) < 1e-9:
+        return f"${'-' if m < 0 else ''}10^{{{e}}}$"
+    mant = f"{m:.{d}f}" if d is not None else f"{m:.6g}"
+    return f"${mant}\\times10^{{{e}}}$"
+
+
+def number_formatter(fmt, decimals=-1, log=False):
+    """A matplotlib formatter for one of NUMBER_FORMATS (None: leave matplotlib's own)."""
+    from matplotlib.ticker import Formatter, ScalarFormatter
+    if fmt in (None, "", "Auto") and decimals < 0:
+        return None
+    if fmt == "Common factor" and not log:
+        class _Factor(ScalarFormatter):
+            def _set_format(self):
+                super()._set_format()
+                if decimals >= 0:
+                    self.format = f"$\\mathdefault{{%1.{decimals}f}}$"
+        f = _Factor(useMathText=True)
+        f.set_powerlimits((0, 0))
+        f.set_useOffset(False)
+        return f
+
+    class _Fmt(Formatter):
+        def set_locs(self, locs):
+            self.locs = list(locs)
+
+        def __call__(self, v, pos=None):
+            locs = getattr(self, "locs", None) or [v]
+            if fmt in ("Scientific", "Power of 10"):
+                if fmt == "Power of 10" and v > 0 and abs(np.log10(v) - round(np.log10(v))) < 1e-9:
+                    return _sci(v)
+                d = decimals if decimals >= 0 else _decimals_needed(
+                    [x / 10 ** np.floor(np.log10(abs(x))) for x in locs if x])
+                return _sci(v, d, short=fmt == "Power of 10")
+            d = decimals if decimals >= 0 else _decimals_needed(locs)
+            if fmt == "Thousands separator":
+                return f"{v:,.{d}f}"
+            if log and fmt in ("Auto", "Common factor") and decimals < 0:
+                return f"{v:g}"
+            return f"{v:.{d}f}"
+    return _Fmt()
+
+
+def _number_format(ax, spec):
+    """User number format of the tick labels of the value and X axes (not of category axes)."""
+    vx = _value_axis_is_x(spec)
+    numeric_x = spec.kind in ("XY", "XY two Y axes", "Histogram", "Survival") or vx
+    for axis, fmt, dec, use in ((ax.xaxis, spec.y_numbers if vx else spec.x_numbers,
+                                 spec.y_decimals if vx else spec.x_decimals, numeric_x),
+                                (ax.yaxis, spec.x_numbers if vx else spec.y_numbers,
+                                 spec.x_decimals if vx else spec.y_decimals, not vx and spec.kind != "Heatmap")):
+        if not use:
+            continue
+        f = number_formatter(fmt, dec if dec is not None else -1, axis.get_scale() == "log")
+        if f is not None:
+            axis.set_major_formatter(f)
+            axis.offsetText.set_fontsize(spec.font_size * style_of(spec)["text"])
+
+
 def _minor_ticks(ax, spec):
     """User number of minor ticks between the major ticks (linear axes that show numbers)."""
     from matplotlib.ticker import AutoMinorLocator, NullLocator
@@ -461,15 +563,40 @@ def _minor_ticks(ax, spec):
         axis.set_minor_locator(NullLocator() if n == 0 else AutoMinorLocator(int(n) + 1))
 
 
+MARK_LINES = ["Dashed", "Solid", "Dotted", "Dash-dot"]
+_MARK_DASH = {"Dashed": (0, (4, 3)), "Solid": "-", "Dotted": (0, (1, 2)), "Dash-dot": (0, (4, 2, 1, 2))}
+
+
+@dataclass
+class Mark:
+    pos: float
+    label: str = ""
+    line: bool = False
+    style: str = "Dashed"        # MARK_LINES
+    width: float = 0.0           # pt; 0: as the axis lines (Style › Line width)
+    colour: str = "#000000"      # as the ticks
+
+
 def parse_marks(rows):
-    """[[position, label, line], ...] with numbers; rows without a valid position are left out."""
+    """[[position, label, line, style, width, colour], ...] -> Marks; rows without a valid position are
+    left out. Rows of older projects have only the first three entries."""
     out = []
     for r in rows or []:
         try:
             pos = float(str(r[0]).replace(",", "."))
         except (TypeError, ValueError, IndexError):
             continue
-        out.append((pos, str(r[1]) if len(r) > 1 and r[1] is not None else "", bool(r[2]) if len(r) > 2 else False))
+        m = Mark(pos, str(r[1]) if len(r) > 1 and r[1] is not None else "", bool(r[2]) if len(r) > 2 else False)
+        if len(r) > 3 and r[3] in _MARK_DASH:
+            m.style = r[3]
+        if len(r) > 4:
+            try:
+                m.width = max(0.0, float(r[4]))
+            except (TypeError, ValueError):
+                pass
+        if len(r) > 5 and r[5]:
+            m.colour = str(r[5])
+        out.append(m)
     return out
 
 
@@ -493,7 +620,8 @@ def _custom_marks(ax, spec):
         old.set_locs(locs)
         labels = {t: old(t, i) for i, t in enumerate(locs)}
         own = set()
-        for p, lab, line in marks:
+        for k, m in enumerate(marks):
+            p, lab, line = m.pos, m.label, m.line
             if not lo - eps <= p <= hi + eps:
                 continue
             near = (0.12 if on_x else 0.07) * (hi - lo)       # automatic labels that would collide
@@ -501,9 +629,10 @@ def _custom_marks(ax, spec):
                 del labels[t]
             labels[p] = safe(lab) if lab else f"{p:g}"
             own.add(p)
-            if line:
-                (ax.axvline if on_x else ax.axhline)(p, color="#707070", linewidth=spec.line_width * 0.8,
-                                                     linestyle=(0, (4, 3)), zorder=1)
+            if line:                 # as the ticks: their width and colour, dashed unless chosen otherwise
+                ln = (ax.axvline if on_x else ax.axhline)(p, color=m.colour, linewidth=m.width or spec.line_width,
+                                                          linestyle=_MARK_DASH[m.style], zorder=1)
+                ln.set_gid(f"explot:mark_{which}_{k}")     # a click opens this mark
         pos = sorted(labels)
         axis.set_major_locator(FixedLocator(pos))
         axis.set_major_formatter(FuncFormatter(
@@ -732,6 +861,17 @@ GROUP_BAR_FILL = 0.85      # grouped bars fill 85 % of their share: ExPlot 0.8's
 MIN_BAR_GAP_PT = 1.5       # in the bar colour), and never closer than 1.5 pt, so they never touch
 
 
+def inside_edges(patches):
+    """Draw the edges of bars inside them, as Prism does: the outer edge of a bar stays exactly at its
+    value and width whatever the line width (a centred edge adds half a line width on every side).
+    The edge is clipped to the bar and drawn twice as wide, so it keeps its visible thickness."""
+    for p in patches:
+        lw = p.get_linewidth()
+        if lw and p.get_edgecolor()[3] > 0:
+            p.set_linewidth(2 * lw)
+            p.set_clip_path(p)
+
+
 def _legend_patch(spec, colour):
     """Legend swatch drawn like the bars / boxes / violins themselves."""
     from matplotlib.patches import Patch
@@ -772,7 +912,7 @@ def _categorical(ax, data, x, value, hue, spec, order, hue_order):
             fill = min(fill, max(0.3, 1 - MIN_BAR_GAP_PT / max(slot_pt, 1e-6)))
         bar_w = (0.8 if not hue else 0.8 / n_hue) * fill     # one bar, in category units
         sns.barplot(**common, errorbar=None, edgecolor=_OUTLINE_RGB.get(spec.outline, "none"),
-                    linewidth=lw if spec.outline != "None" else 0, width=0.8,
+                    linewidth=lw if spec.outline in _OUTLINE_RGB else 0, width=0.8,
                     estimator="median" if spec.center == "Median" else "mean")
         for patch in _real(ax).patches:
             if spec.outline == "Group colour":
@@ -799,6 +939,7 @@ def _categorical(ax, data, x, value, hue, spec, order, hue_order):
                     patch.set_facecolor((*fc[:3], 0.35))
                     patch.set_edgecolor(fc[:3])
                     patch.set_linewidth(lw * 1.4)
+        inside_edges(_real(ax).patches)
         _error_bars(ax, data, x, value, hue, order, hue_order, spec, cap=CAP_SIZES.get(spec.cap_size, 0.5) * bar_w / 2,
                     colours=pal)
     elif kind == "Box":
@@ -1350,9 +1491,15 @@ def _xy(ax, data, x, value, hue, spec, models):
             raise ValueError(f"Unknown fit model '{opts.model}'.")
         datasets = [(g, (d if g is None else d[d[hue] == g])[x].to_numpy(float),
                      (d if g is None else d[d[hue] == g])[value].to_numpy(float)) for g in groups]
-        report = curvefit.fit_datasets(datasets, opts.model, model, opts)
-        with _Tag(ax, "explot:fit"):
-            curve_lines = _draw_fits(ax, report, spec, colors)
+        # a failing fit never hides the data: the graph is drawn and the error goes to the fit results
+        try:
+            report = curvefit.fit_datasets(datasets, opts.model, model, opts)
+            with _Tag(ax, "explot:fit"):
+                curve_lines = _draw_fits(ax, report, spec, colors)
+        except Exception as e:
+            report = curvefit.FitReport(opts.model, model, None)
+            report.error = f"{type(e).__name__}: {e}" if not str(e) else str(e)
+            curve_lines = {}
         if spec.log_x and (d[x] <= 0).any():
             report.notes.append(f"{int((d[x] <= 0).sum())} values with {x} ≤ 0 cannot be shown on the log "
                                 "axis; they are still used in the fit.")
@@ -1830,7 +1977,11 @@ def render(df, spec, fig, models=None, placement=None):
     elif spec.kind == "XY":
         result.fit_report, result.groups = _xy(ax, data, x, value, hue, spec, models)
         if result.fit_report is not None:
-            result.fit_text = result.fit_report.text(fitting.parse_level(spec.fit.level))
+            try:
+                result.fit_text = result.fit_report.text(fitting.parse_level(spec.fit.level))
+            except Exception as e:
+                result.fit_report.error = result.fit_report.error or str(e)
+                result.fit_text = f"Fit failed: {e}"
     else:
         data = apply_categories(data, x, spec.categories.get("x"))
         if hue:
@@ -1922,6 +2073,7 @@ def render(df, spec, fig, models=None, placement=None):
         getattr(ax, "_after_style", lambda: None)()
     elif spec.title:
         ax.set_title(spec.title, fontsize=spec.font_size * 1.1, fontweight="bold", pad=10)
+    _name_fonts(ax, spec)
     result.axes = axis_info(ax, spec)
     result.size, result.anchor = fit_plot_area(fig, ax, spec, placement)
     return result
@@ -1943,6 +2095,7 @@ def _own_kind(fig, ax, df, spec, result, placement):
     from .provenance import with_footer
     result.analysis = with_footer(result.analysis)
     _style(ax, spec)            # estimation styles its difference axes itself
+    _name_fonts(ax, spec)
     result.axes = axis_info(ax, spec)
     result.size, result.anchor = fit_plot_area(fig, ax, spec, placement)
     return result
@@ -2188,6 +2341,64 @@ def _hide_shared(main, spec):
         main.tick_params(axis="x", which="both", labelbottom=False)
 
 
+def _words(text):
+    """Split at spaces, but never inside $math$."""
+    out, cur, math = [], "", False
+    for ch in text:
+        if ch == "$":
+            math = not math
+        if ch == " " and not math:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return out + [cur]
+
+
+def _wrap_titles(fig, main):
+    """Axis titles: '\\n' typed in a title starts a new line, and a title longer than its axis is wrapped
+    at the axis length (never inside $math$)."""
+    r = _renderer(fig)
+    for a in [main] + [o for o in fig.axes if o is not main]:
+        for label, vertical in ((a.xaxis.label, False), (a.yaxis.label, True)):
+            text = label.get_text()
+            if not text or not label.get_visible():
+                continue
+            text = text.replace("\\n", "\n")
+            label.set_text(text)
+            box = a.get_window_extent(r)
+            room = (box.height if vertical else box.width) * 1.15
+
+            def long(s):
+                label.set_text(s)
+                e = label.get_window_extent(r)
+                return (e.height if vertical else e.width) > room
+            lines = []
+            for para in text.split("\n"):
+                cur = ""
+                for word in _words(para):
+                    trial = f"{cur} {word}".strip()
+                    if cur and long(trial):
+                        lines.append(cur)
+                        cur = word
+                    else:
+                        cur = trial
+                lines.append(cur)
+            label.set_text("\n".join(lines))
+
+
+def _content_bbox(fig, renderer):
+    """Everything drawn, in inches. Matplotlib leaves out the long direction of axis titles (for its own
+    layouts), so a title longer than its axis was cut: add their full extent."""
+    from matplotlib.transforms import Bbox
+    boxes = [fig.get_tightbbox(renderer)]
+    for a in fig.axes:
+        for label in (a.xaxis.label, a.yaxis.label, a.title):
+            if label.get_visible() and label.get_text():
+                boxes.append(label.get_window_extent(renderer).transformed(fig.dpi_scale_trans.inverted()))
+    return Bbox.union(boxes)
+
+
 def fit_plot_area(fig, main, spec, placement=None):
     """The plot area is exactly spec.width × spec.height inches; the figure grows around it for tick
     labels, axis titles, legend, brackets and colour bar.  For a panel of a figure layout,
@@ -2198,6 +2409,7 @@ def fit_plot_area(fig, main, spec, placement=None):
     if placement is not None:
         bw, bh, x, y = placement
         _place(fig, main, bw, bh, x, y, w, h)
+        _wrap_titles(fig, main)
         _bottom_legend(main)
         return (bw, bh), (x, y)
     if not isinstance(fig, Figure):
@@ -2213,8 +2425,9 @@ def fit_plot_area(fig, main, spec, placement=None):
     fig.set_size_inches(bw, bh)
     _place(fig, main, bw, bh, margin, margin, w, h)
     renderer = _renderer(fig)
+    _wrap_titles(fig, main)
     _bottom_legend(main)
-    bbox = fig.get_tightbbox(renderer)          # inches
+    bbox = _content_bbox(fig, renderer)         # inches
     x0, y0 = bbox.x0 - PAD, bbox.y0 - PAD
     nw, nh = bbox.width + 2 * PAD, bbox.height + 2 * PAD
     fig.set_size_inches(nw, nh)

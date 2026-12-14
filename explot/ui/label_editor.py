@@ -56,12 +56,16 @@ class LabelEditor(QDialog):
                 b.setFont(f)
             b.clicked.connect(lambda _=False, a=pre, z=post: self.wrap(a, z))
             fmt.addWidget(b)
+        nl = QPushButton("↵ New line", toolTip="Start a new line here (written as \\n). Long axis titles "
+                                                "also wrap on their own at the length of the axis.")
+        nl.clicked.connect(lambda: self.insert("\\n"))
+        fmt.addWidget(nl)
         fmt.addStretch(1)
         lay.addLayout(fmt)
         lay.addWidget(self._grid("Greek", list(GREEK), 11))
         lay.addWidget(self._grid("Symbols", SYMBOLS, 8))
         lay.addWidget(QLabel("Formatting is written between $ signs, e.g. Concentration ($\\mu$M), "
-                             "Rate (s$^{-1}$). Leave the field empty to use the column name.",
+                             "Rate (s$^{-1}$). \\n starts a new line. Leave the field empty to use the column name.",
                              objectName="muted", wordWrap=True))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
@@ -117,7 +121,7 @@ class LabelEditor(QDialog):
     def update_preview(self):
         import matplotlib as mpl
         text = self.edit.text() or "(column name)"
-        shown = safe(text)
+        shown = safe(text).replace("\\n", "\n")
         self.message.setText("" if shown == text else "The $ signs do not pair up into valid formatting, so they "
                              "are shown as plain $ characters.")
         with mpl.rc_context(math_rc(self.font)):

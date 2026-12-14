@@ -203,10 +203,11 @@ def apply_theme(app, appearance="Light"):
         QToolButton:hover {{ background: {c['hover']}; border-color: {c['strong']}; }}
 
         QCheckBox {{ spacing: 7px; }}
-        QCheckBox::indicator, QListWidget::indicator {{ width: 14px; height: 14px; border-radius: 4px;
+        QCheckBox::indicator, QListWidget::indicator, QTableView::indicator {{ width: 14px; height: 14px; border-radius: 4px;
                      border: 1px solid {c['strong']}; background: {c['base']}; }}
-        QCheckBox::indicator:hover, QListWidget::indicator:hover {{ border-color: {c['accent']}; }}
-        QCheckBox::indicator:checked, QListWidget::indicator:checked {{ background: {c['accent']};
+        QCheckBox::indicator:hover, QListWidget::indicator:hover, QTableView::indicator:hover {{ border-color: {c['accent']}; }}
+        QCheckBox::indicator:checked, QListWidget::indicator:checked,
+        QTableView::indicator:checked {{ background: {c['accent']};
                      border-color: {c['accent']}; image: url({check}); }}
         QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled, QPushButton:disabled, QToolButton:disabled,
         QGroupBox:disabled, QListWidget:disabled, QTableWidget:disabled {{ color: {c['muted']}; }}

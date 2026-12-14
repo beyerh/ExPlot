@@ -857,6 +857,75 @@ def test_old_grouped_option_name_still_loads():
     from explot import legacy
     assert legacy.__name__ and es.DEFAULT_SETTINGS["grouped_analysis"] == es.GROUPED_SEPARATE_RAW
 
+SEAP = """AtPIF1 660 43.3582949308756|AtPIF1 660 51.879840589518|AtPIF1 660 52.3338220918866|AtPIF1 740 32.7500106251859
+AtPIF1 740 37.9374868226861|AtPIF1 740 34.9864273666456|AtPIF1 Dark 16.5504992319509|AtPIF1 Dark 18.0210918114144
+AtPIF1 Dark 21.2938942777652|AtPIF3 660 62.5582437275986|AtPIF3 660 73.4062980030722|AtPIF3 660 75.6142065819485
+AtPIF3 740 37.6267281105991|AtPIF3 740 41.7493796526055|AtPIF3 740 41.7877821103628|AtPIF3 Dark 13.0913978494624
+AtPIF3 Dark 12.9224270353303|AtPIF3 Dark 16.6129032258065|AtPIF6 660 0.335359394035701|AtPIF6 660 0.212990763895278
+AtPIF6 660 0.357609819877837|AtPIF6 740 0.314311222996312|AtPIF6 740 0.394513815127362|AtPIF6 740 0.308212829069336
+AtPIF6 Dark 0.329504935865805|AtPIF6 Dark 0.271291409837162|AtPIF6 Dark 0.206979489881545|MpPIF 660 30.7583474816072
+MpPIF 660 35.4983660130719|MpPIF 660 35.2343897377853|MpPIF 740 27.0204550008197|MpPIF 740 33.2157084678806
+MpPIF 740 27.5486785304457|MpPIF Dark 7.24155819656669|MpPIF Dark 7.01428420830698|MpPIF Dark 8.14610450858329"""
+
+
+def _seap():
+    rows = [r.split() for r in SEAP.replace("\n", "|").split("|")]
+    return pd.DataFrame([(c, g, float(v)) for c, g, v in rows], columns=["c", "g", "v"])
+
+
+def test_log_scale_matches_r():
+    # SEAP reporter activities (U/L), constructs x light; R: lm(log(v) ~ c*g), car::Anova type III,
+    # emmeans pairs(~ g | c, adjust="tukey", type="response"); t.test(log(v) ~ g) for Welch
+    df = _seap()
+    r = es.calculate_statistics(df, "c", "v", "g", {"grouped_analysis": es.GROUPED_TWO_WAY, "log_scale": True,
+                                                   "two_way_family": es.FAMILY_CATEGORY})
+    assert r.log_scale and not r.error
+    F = {o.test.split("–")[-1].strip()[:3]: o.statistic for o in r.omnibus}
+    assert abs(F["Int"] - 19.39053984) < 1e-6 and abs(F["c ("] - 2281.66787656) < 1e-5
+    assert abs(F["g ("] - 178.5955048) < 1e-6
+    c = next(c for c in r.comparisons if c.category == "AtPIF1" and (c.group1, c.group2) == ("660", "740"))
+    assert c.difference_name == "Ratio of geometric means"
+    for got, want in ((c.difference, 1.393877349), (c.ci_low, 1.040939242), (c.ci_high, 1.866481717),
+                      (c.p_value, 2.366733058e-02)):
+        assert abs(got / want - 1) < 1e-6, (got, want)
+    w = es.calculate_statistics(df[(df.c == "MpPIF") & (df.g != "660")], "g", "v", None, {"log_scale": True})
+    c = w.comparisons[0]
+    for got, want in ((c.difference, 3.9095238109284), (c.ci_low, 3.0952927553181), (c.ci_high, 4.9379421064312),
+                      (c.p_value, 0.0001546351876)):
+        assert abs(got / want - 1) < 1e-8, (got, want)
+    d = next(d for d in w.descriptives if d.group == "Dark")
+    vals = df[(df.c == "MpPIF") & (df.g == "Dark")].v
+    assert abs(d.mean - vals.mean()) < 1e-12                         # descriptives stay on the original scale
+    assert abs(d.geo_mean - math.exp(np.log(vals).mean())) < 1e-12
+
+
+def test_log_scale_consistency():
+    df = long_df(A=A, B=B, C=C)
+    for settings in ({}, {"test_type": "Paired t-test"}, {"anova_type": "One-way ANOVA", "posthoc_type": "Tukey's HSD"},
+                     {"anova_type": "Repeated measures ANOVA", "posthoc_type": es.PAIRED_POSTHOC}):
+        sub = df if "anova_type" in settings else df[df.cat != "C"]
+        on = es.calculate_statistics(sub, "cat", "val", None, {**settings, "log_scale": True})
+        logged = es.calculate_statistics(sub.assign(val=np.log(sub.val)), "cat", "val", None, settings)
+        for a, b in zip(on.comparisons, logged.comparisons):
+            assert abs(a.p_value - b.p_value) < 1e-12
+            assert abs(math.log(a.difference) - b.difference) < 1e-12
+            assert abs(math.log(a.ci_low) - b.ci_low) < 1e-12 and abs(math.log(a.ci_high) - b.ci_high) < 1e-12
+    # the ratio paired t-test on a log scale is the paired t-test of the logs (not logged twice)
+    sub = df[df.cat != "C"]
+    ratio = es.calculate_statistics(sub, "cat", "val", None, {"test_type": es.RATIO_PAIRED})
+    both = es.calculate_statistics(sub, "cat", "val", None, {"test_type": es.RATIO_PAIRED, "log_scale": True})
+    assert abs(ratio.comparisons[0].p_value - both.comparisons[0].p_value) < 1e-12
+    assert abs(ratio.comparisons[0].difference - both.comparisons[0].difference) < 1e-12
+    # ranks do not change on a log scale
+    mw = [es.calculate_statistics(sub, "cat", "val", None, {"test_type": "Mann-Whitney U test (non-parametric)",
+                                                           "log_scale": log}).comparisons[0].p_value
+          for log in (False, True)]
+    assert mw[0] == mw[1]
+    # values of 0 or below: a clear error, no test
+    bad = es.calculate_statistics(sub.assign(val=sub.val - 10), "cat", "val", None, {"log_scale": True})
+    assert "above 0" in bad.error and not bad.comparisons
+    assert not es.calculate_statistics(sub, "cat", "val", None, {}).log_scale
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0

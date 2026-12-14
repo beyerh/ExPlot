@@ -88,6 +88,17 @@ def _combo(items, current=None):
 class MainWindow(QMainWindow):
     ask_questions = True        # pop up questions about the analysis (off in the self-test)
 
+    @property
+    def _dirty(self):
+        return getattr(self, "_dirty_flag", False)
+
+    @_dirty.setter
+    def _dirty(self, value):
+        """Unsaved changes: shown as '*' before the file name in the title bar (as Inkscape does)."""
+        self._dirty_flag = bool(value)
+        if hasattr(self, "project_path"):
+            self._update_title()
+
     def __init__(self):
         super().__init__()
         self.settings = app_settings()
@@ -376,7 +387,14 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(40, 40, 40, 40)
         self.error_box = QFrame(objectName="errorBox")
         el = QHBoxLayout(self.error_box)
+        el.setContentsMargins(12, 8, 12, 8)
         self.error_label = QLabel(wordWrap=True)
+        self.error_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        # a wrapped label in a centred box gets its one-line width and is cut: give it a real width
+        self.error_label.setMinimumWidth(420)
+        self.error_label.setMaximumWidth(620)
+        self.error_box.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Minimum)
+        self.error_box.setAttribute(Qt.WA_StyledBackground, True)
         el.addWidget(self.error_label)
         self.error_box.hide()
         lay.addWidget(self.error_box, 0, Qt.AlignHCenter)
@@ -604,12 +622,27 @@ class MainWindow(QMainWindow):
             sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             return sc
 
+        def with_reset(widget, name):
+            """A 'Restore defaults' button at the end of a Format tab."""
+            b = QPushButton("Restore defaults", objectName="resetTab")
+            b.setToolTip(f"Put the settings of the {name} tab back to the defaults (your saved default style "
+                         "where you have one). Edit › Undo brings them back.")
+            b.clicked.connect(lambda: self.restore_tab(name))
+            lay = widget.layout()
+            row = QHBoxLayout()
+            row.addStretch(1)
+            row.addWidget(b)
+            lay.addLayout(row)
+            return widget
+
         self.format_tabs = QTabWidget()
         self.format_tabs.setDocumentMode(True)
         self.format_tabs.addTab(scrolled(self.data_page), "Data")
         self.format_tabs.setTabToolTip(0, "Columns of the graph, transform and normalise")
         for name, page in inner.pages.items():          # Graph, Axes, Style
-            self.format_tabs.addTab(scrolled(page), name)
+            self.format_tabs.addTab(scrolled(with_reset(page, name)), name)
+        with_reset(self.stats_panel, "Statistics")
+        with_reset(self.fit_panel, "Curve fit")
         def with_note(widget):
             """A tab that stays visible on every graph type: a note says when it does not apply."""
             page = QWidget()
@@ -646,7 +679,43 @@ class MainWindow(QMainWindow):
         start = os.path.dirname(self.file_path) if self.file_path else str(Path.home())
         path, _ = QFileDialog.getOpenFileName(self, "Open data file", start, DATA_FILTER)
         if path:
-            self.load_file(path, ask=True)
+            self.open_path(path)
+
+    _windows = []                    # windows opened with "Open in new window" (kept from garbage collection)
+
+    def open_path(self, path):
+        """Open a file chosen, dropped or double-clicked. With data already open, ask: add its sheets to
+        this project, open it as a new project (replacing this one, after the offer to save) or in a
+        new window."""
+        if not self.book or self.ask_questions is False:
+            return self.load_file(path, ask=True)
+        is_project = path.lower().endswith((project.SUFFIX, legacy.SUFFIX))
+        box = QMessageBox(QMessageBox.Question, "Open file",
+                          f"<b>{html.escape(os.path.basename(path))}</b><br><br>"
+                          + ("A project is open. Open this project here instead (you can save the open one "
+                             "first), or in a new window?" if is_project else
+                             "A project is open. Add the sheets of this file to it, open the file as a new "
+                             "project instead (you can save the open one first), or open it in a new window?"),
+                          parent=self)
+        add = None if is_project else box.addButton("Add to this project", QMessageBox.AcceptRole)
+        here = box.addButton("Open as new project" if not is_project else "Open here", QMessageBox.DestructiveRole)
+        new = box.addButton("New window", QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(add or here)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is add and add is not None:
+            return self.add_data_file(path, ask=True)
+        if clicked is here:
+            return self.load_file(path, ask=True)
+        if clicked is new:
+            w = MainWindow()
+            MainWindow._windows.append(w)
+            w.setAttribute(Qt.WA_DeleteOnClose)
+            w.destroyed.connect(lambda *_, w=w: MainWindow._windows.remove(w) if w in MainWindow._windows else None)
+            w.show()
+            return w.load_file(path, ask=True)
+        return False
 
     def _read_data(self, path, ask, action="Open", csv_name="Data"):
         """(sheets, detail) of an Excel or text file; ``ask``: let the user choose the sheets of an Excel
@@ -947,6 +1016,15 @@ class MainWindow(QMainWindow):
             self.graph_panel.kind.setCurrentText(prefs.get(self.settings, "start_kind"))
         if not clean:                        # which groups to compare belongs to one data set too
             self.stats_panel.apply({"comparisons": st.COMPARE_ALL})
+            # so do axis titles, ranges, marks and the curve fit: new data start automatic
+            d = settings_lib.defaults()
+            self.graph_panel.set_state({k: d[k] for k in settings_lib.DATA_KEYS})
+            fit = self.fit_panel.state()
+            fresh = FitPanel(self.models)
+            self.fit_panel.set_state({**fresh.state(), **{k: fit[k] for k in ("band", "level", "colour", "range",
+                                                                               "band_colour", "width")},
+                                      "enabled": False})
+            fresh.deleteLater()
         self.process_panel.set_state({})     # normalisation belongs to one data set: never carried over
         self.graph_panel.x_order.set_state(None)     # so do category order and names
         self.graph_panel.group_order.set_state(None)
@@ -1708,7 +1786,11 @@ class MainWindow(QMainWindow):
             "legend": (gp.legend_box, gp.legend), "band": (gp.band_box, None), "colorbar": (gp.heat_box, None),
             "plot": (gp.size_box, None),
         }
-        if kind == "stats":
+        if kind and kind.startswith("mark_"):           # a mark's line: its row in the Marks dialog
+            _, axis, row = kind.split("_")
+            self._show_section(gp.y_axis_box if axis == "y" else gp.x_axis_box)
+            QTimer.singleShot(0, lambda: (gp.y_marks if axis == "y" else gp.x_marks).edit(int(row)))
+        elif kind == "stats":
             self._show_section(self.stats_page)
         elif kind == "fit":
             self._show_section(self.fit_page)
@@ -2195,8 +2277,10 @@ class MainWindow(QMainWindow):
                     f.unlink(missing_ok=True)
 
     def _update_title(self):
-        name = os.path.basename(self.project_path or self.file_path or "") or ("Untitled" if self.book else "")
-        self.setWindowTitle(f"{name}[*] – {APP_NAME}" if name else APP_NAME)
+        name = os.path.basename(getattr(self, "project_path", None) or getattr(self, "file_path", None) or "") \
+            or ("Untitled" if getattr(self, "book", None) else "")
+        star = "*" if self._dirty and name else ""
+        self.setWindowTitle(f"{star}{name} – {APP_NAME}" if name else APP_NAME)
         self.setWindowModified(self._dirty)
 
     def _recent(self):
@@ -2310,6 +2394,34 @@ class MainWindow(QMainWindow):
         d = defaults.save(self.graph_panel.state(), self.stats_panel.state())
         self.statusBar().showMessage(f"Default style saved ({len(d['graph']) + len(d['stats'])} settings): new "
                                      "graphs start with it.", 6000)
+
+    def restore_tab(self, name):
+        """Settings of one Format tab back to the defaults: the built-in ones, then the saved default style.
+        The graph type, the columns and the curve fit model stay."""
+        from .panels import FitPanel, StatsPanel
+        saved = defaults.load()
+        if name in ("Graph", "Axes", "Style"):
+            gp = self.graph_panel
+            page = gp.pages[name]
+            d = {**settings_lib.defaults(), **(saved["graph"] or {})}
+            keys = [k for k in d if k not in ("kind", "categories") and isinstance(getattr(gp, k, None), QWidget)
+                    and page.isAncestorOf(getattr(gp, k))]
+            if name == "Style":
+                keys.append("colors")
+                gp.swatches.overrides = {}
+            gp.set_state({k: d[k] for k in keys if k in d})
+        elif name == "Statistics":
+            fresh = StatsPanel()
+            self.stats_panel.set_state({**fresh.state(), **(saved["stats"] or {})})
+            fresh.deleteLater()
+        else:
+            fresh = FitPanel(self.models)
+            keep = self.fit_panel.state()
+            self.fit_panel.set_state({**fresh.state(), "model": keep["model"], "enabled": keep["enabled"]})
+            fresh.deleteLater()
+        self.mark_dirty()
+        self.schedule()
+        self.statusBar().showMessage(f"{name}: defaults restored. Edit › Undo brings your settings back.", 6000)
 
     def reset_default_style(self):
         defaults.clear()
@@ -2625,7 +2737,7 @@ class MainWindow(QMainWindow):
         for url in event.mimeData().urls():
             path = url.toLocalFile()
             if path.lower().endswith(DATA_SUFFIXES):
-                self.load_file(path, ask=True)
+                QTimer.singleShot(0, lambda p=path: self.open_path(p))   # after the drop has finished
                 break
 
     def closeEvent(self, event):
@@ -2645,7 +2757,7 @@ class _FileOpen(QObject):
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.FileOpen and event.file():
-            QTimer.singleShot(0, lambda f=event.file(): self.window.load_file(f, ask=True))
+            QTimer.singleShot(0, lambda f=event.file(): self.window.open_path(f))
             return True
         return False
 

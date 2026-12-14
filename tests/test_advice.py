@@ -180,7 +180,9 @@ def test_wizard_starts_from_the_data():
     assert s["kind"] == "Scatter dot" and s["replicate"] == "Experiment" and s["anova_type"] == advice.RM_ANOVA
     skewed = long(A=rng.lognormal(0, 1.2, 30), B=rng.lognormal(0.5, 1.2, 30), C=rng.lognormal(1, 1.2, 30))
     d, s = wizard(skewed)
-    assert s["anova_type"] == advice.KRUSKAL
+    assert s["log_scale"] and s["anova_type"] == advice.WELCH_ANOVA     # positive and skewed: fold changes
+    d, s = wizard(skewed.assign(v=skewed["v"] - 2))                       # values below 0: no log scale
+    assert not s["log_scale"] and s["anova_type"] == advice.KRUSKAL and not d.ranks.button(2).isEnabled()
     d, s = wizard(long(A=[1, 1.2, 0.9], B=[2.1, 2.5, 1.9]), test_type=advice.MANN_WHITNEY)
     assert s["test_type"] == advice.WELCH_T            # too few values to start from ranks
     d.ranks.button(1).setChecked(True)
@@ -188,6 +190,64 @@ def test_wizard_starts_from_the_data():
     assert "cannot give p" in d.summary.text()
     d = TestWizard(None, None, {}, ["Only"])
     assert len(d.pages) == 1 and d.result_settings is None
+
+
+def test_wizard_grouped_choices_and_sketch():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])          # noqa: F841
+    from explot.ui.help_dialogs import TestWizard
+    rows = [(c, g, v) for c in [f"G{i}" for i in range(6)] for gi, g in enumerate(("Ctrl", "KO"))
+            for v in rng.normal(10 + gi, 1, 5)]
+    df = pd.DataFrame(rows, columns=["c", "g", "v"])
+    res = st.calculate_statistics(df, "c", "v", "g", {})
+    d = TestWizard(None, res, {}, ["Ctrl", "KO"], {"df": df, "x": "c", "value": "v", "hue": None, "replicate": None})
+    assert d.two_way.checkedId() == 0                         # the default: each category on its own
+    d._show(d.pages.index(d.grouped_page))
+    assert d.SUGGESTED in d.two_way.button(1).text()          # 6 categories: a screen, correct across them
+    assert "26%" in d.sketch_note.text()                      # 1 - 0.95 ** 6
+    d.two_way.button(1).setChecked(True)
+    assert d.sketch.state["analysis"] == "graph" and "Holm-Šídák" in d.sketch_note.text()
+    d._skip()
+    assert d.result_settings["grouped_analysis"] == st.GROUPED_SEPARATE_HOLM
+    assert "corrected across categories" in d.summary.text()
+    d.two_way.button(2).setChecked(True)
+    d._show(len(d.pages) - 1)
+    assert d.result_settings["grouped_analysis"] == st.GROUPED_TWO_WAY
+    d.sketch.grab()                                           # paints without errors
+    for focus in ("replicates", "paired", "compare", "grouped", "values", "summary"):
+        d.sketch.show(focus=focus, paired=True, superplot=focus == "replicates", ranks=focus == "values",
+                      analysis="own", warn={"G0": "x"})
+        d.sketch.grab()
+
+
+def test_multiplicative_values_suggest_a_log_scale():
+    # SD proportional to the mean (constant CV) over a 30-fold range: multiplicative
+    rows = [(c, g, v) for c, base in (("X", 1), ("Y", 5), ("Z", 30)) for g, f in (("Ctrl", 1), ("Drug", 2.5))
+            for v in base * f * np.exp(rng.normal(0, 0.12, 6))]
+    df = pd.DataFrame(rows, columns=["c", "g", "v"])
+    res = st.calculate_statistics(df, "c", "v", "g", {"grouped_analysis": st.GROUPED_TWO_WAY})
+    sp = advice.spread(res)
+    assert sp.multiplicative and 0.6 < sp.slope < 1.4
+    hs = advice.hints(res)
+    assert "Use a log scale" in buttons(hs)
+    assert "Use separate tests" not in buttons(hs)        # the log scale removes the unequal SDs
+    on = st.calculate_statistics(df, "c", "v", "g", {"grouped_analysis": st.GROUPED_TWO_WAY, "log_scale": True})
+    assert not {"Use a log scale", "Use separate tests"} & set(buttons(advice.hints(on)))
+    # constant SD over the same range: additive; a log scale is questioned
+    rows = [(c, g, v) for c, base in (("X", 10), ("Y", 50), ("Z", 300)) for g, f in (("Ctrl", 0), ("Drug", 5))
+            for v in base + f + rng.normal(0, 2, 6)]
+    df = pd.DataFrame(rows, columns=["c", "g", "v"])
+    on = st.calculate_statistics(df, "c", "v", "g", {"log_scale": True})
+    assert advice.spread(on).additive and "Use the original scale" in buttons(advice.hints(on))
+    assert "Use a log scale" not in buttons(advice.hints(st.calculate_statistics(df, "c", "v", "g", {})))
+
+
+def test_recommend_log_scale():
+    s, why = advice.recommend(paired=False, ranks=False, k=3, log=True)
+    assert s["log_scale"] and any("fold changes" in w for w in why)
+    s, _ = advice.recommend(paired=False, ranks=True, k=3, log=True)
+    assert not s["log_scale"]                              # ranks: a log changes nothing
 
 
 def test_two_way_with_unequal_sds_offers_separate_tests():

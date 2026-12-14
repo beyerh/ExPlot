@@ -142,6 +142,10 @@ GRAPH = (
     _s("y_max", "", T, "opt_float"),
     _s("x_step", "", T, "opt_float"),
     _s("y_step", "", T, "opt_float"),
+    _s("x_numbers", "Auto", C, style=True),
+    _s("y_numbers", "Auto", C, style=True),
+    _s("x_decimals", -1, N, "int", style=True),
+    _s("y_decimals", -1, N, "int", style=True),
     _s("x_minor", -1, N, "int", style=True),
     _s("y_minor", -1, N, "int", style=True),
     _s("x_marks", [], D, "list"),
@@ -229,6 +233,14 @@ STYLE_KEYS = tuple(s.key for s in GRAPH if s.style)
 def keys(widget):
     """The keys of one widget type, in table order (the panels build their state from these)."""
     return tuple(s.key for s in GRAPH if s.widget == widget)
+
+
+# settings that describe one data set, never carried over to newly opened data (the look is): axis
+# titles, ranges, steps, marks, breaks and shaded ranges start automatic again
+DATA_KEYS = ("title", "x_label", "y_label", "y2_label", "x_min", "x_max", "y_min", "y_max", "x_step", "y_step",
+             "x_marks", "y_marks", "y_break", "break_from", "break_to", "y2_min", "y2_max", "y2_step",
+             "y_band", "y_band_min", "y_band_max", "x_band", "x_band_min", "x_band_max", "tol_band",
+             "tol_x_min", "tol_x_max", "heat_min", "heat_max")
 
 
 def defaults():

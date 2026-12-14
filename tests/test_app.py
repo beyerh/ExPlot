@@ -533,7 +533,7 @@ def test_audit_options_render():
 
 
 from matplotlib.figure import Figure  # noqa: E402
-from explot.plotting import PlotSpec, render  # noqa: E402
+from explot.plotting import OUTLINES, PlotSpec, render  # noqa: E402
 
 
 def test_brackets_clear_points_and_bar_spacing():
@@ -561,6 +561,75 @@ def test_brackets_clear_points_and_bar_spacing():
     fig = Figure()
     render(df, PlotSpec(kind="Bar", x="x", y=["y"], group="g", outline="Black"), fig)
     assert all(h.get_linewidth() > 0 for h in fig.axes[0].get_legend().legend_handles)
+
+
+def test_bar_outlines_drawn_inside():
+    # Prism 9.5 draws bar borders inside the bar: the outer edge stays at the value whatever the line
+    # width. A centred edge made a bar look half a line width too tall and wide.
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    df = pd.DataFrame({"x": list("AB"), "y": [50.0, 50.0]})
+
+    def top(outline, style="Filled", kind="Bar"):
+        fig = plt.figure(dpi=600)
+        spec = PlotSpec(kind="Bar", x="x", y=["y"], show_points=False, error="None", outline=outline,
+                        bar_style=style, line_width=4.0)
+        render(df, spec, fig)
+        ax = fig.axes[0]
+        ax.set_ylim(0, 60)
+        fig.canvas.draw()
+        img = np.asarray(fig.canvas.buffer_rgba())[..., :3].mean(2)
+        bar = max(ax.patches, key=lambda p: p.get_height())
+        xc, y0 = ax.transData.transform((bar.get_x() + bar.get_width() / 2, 0))
+        y50 = ax.transData.transform((0, 50))[1]
+        H = img.shape[0]
+        rows = np.where(img[: int(H - y0) - 5, int(xc)] < 250)[0]
+        plt.close(fig)
+        return (H - rows.min() - y0) / (y50 - y0) * 50
+
+    for outline, style in (("None", "Filled"), ("Black", "Filled"), ("Grey", "Filled"),
+                           ("Group colour", "Filled"), ("Black", "Light"), ("Black", "Hollow")):
+        assert abs(top(outline, style) - 50) < 0.1, (outline, style, top(outline, style))
+    assert "White" not in OUTLINES       # gaps come from the bar width, not from a white edge
+    fig = Figure()
+    render(df, PlotSpec(kind="Bar", x="x", y=["y"], outline="White"), fig)    # projects from before 1.0
+    assert all(p.get_linewidth() == 0 for p in fig.axes[0].patches)
+
+
+def test_number_formats_and_wrapped_axis_titles():
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from explot.plotting import number_formatter
+    f = number_formatter("Scientific")
+    f.set_locs([0, 100000, 200000])
+    assert f(200000) == "$2\\times10^{5}$" and f(0) == "0"
+    f = number_formatter("Thousands separator")
+    f.set_locs([0, 50000, 100000])
+    assert f(100000) == "100,000"
+    f = number_formatter("Power of 10")
+    f.set_locs([1e3, 1e4])
+    assert f(1e4) == "$10^{4}$"
+    f = number_formatter("Plain", decimals=2)
+    f.set_locs([0, 1])
+    assert f(1) == "1.00"
+    df = pd.DataFrame({"g": list("AABB"), "v": [100000.0, 120000, 250000, 230000]})
+    fig = plt.figure()
+    render(df, PlotSpec(kind="Bar", x="g", y=["v"], y_numbers="Common factor",
+                        y_label="Relative luciferase activity normalised to Renilla (a.u.)",
+                        x_label="First line\\nsecond line"), fig)
+    ax = fig.axes[0]
+    fig.canvas.draw()
+    assert "10^{5}" in ax.yaxis.offsetText.get_text()            # ×10⁵ once, at the end of the axis
+    assert "\n" in ax.yaxis.label.get_text()                     # wrapped at the axis length
+    assert ax.xaxis.label.get_text() == "First line\nsecond line"  # typed \n
+    r = fig.canvas.get_renderer()
+    fb = fig.bbox
+    for lab in (ax.xaxis.label, ax.yaxis.label):                  # nothing cut at the figure edge
+        e = lab.get_window_extent(r)
+        assert e.x0 >= fb.x0 - 0.5 and e.y0 >= fb.y0 - 0.5 and e.x1 <= fb.x1 + 0.5 and e.y1 <= fb.y1 + 0.5
+    plt.close(fig)
 
 
 def test_tick_settings_and_auto_labels():
