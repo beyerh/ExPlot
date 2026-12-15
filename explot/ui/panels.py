@@ -962,8 +962,8 @@ class GraphPanel(QWidget):
         self.cat_box, form = form_box("Categories")
         self.x_order = OrderList()
         self.group_order = OrderList()
-        form.addRow(muted("Drag to reorder, untick to hide. Double-click a name (or Aa) to rename it or format "
-                          "part of it, e.g. italic <i>At</i>Phy. I and B: all names italic or bold."))
+        form.addRow(muted("Drag to reorder, untick to hide. Double-click a name (or Aa) to rename or format it; "
+                          "I and B: all italic or bold."))
         def with_sort(lst):
             row = QHBoxLayout()
             row.addWidget(lst, 1)
@@ -1419,6 +1419,13 @@ class GraphPanel(QWidget):
         self.star_scale.setToolTip("Size of the significance stars and ns, relative to the font size "
                                    "(120 %: 12 pt stars with 10 pt text, as in ExPlot 0.8).")
         form.addRow("Stars", self.star_scale)
+        from ..plotting import BRACKET_SPACING
+        self.bracket_spacing = combo(list(BRACKET_SPACING), "Compact")
+        self.bracket_spacing.setToolTip(
+            "Significance brackets. Compact: close to the bars and to each other, the stars right on the line, "
+            "so they take less height; Medium and Relaxed: more space around them. With a Y maximum set, brackets that "
+            "do not fit stand above the axis.")
+        form.addRow("Brackets", self.bracket_spacing)
         lay.addWidget(box)
         size_box, form = form_box("Size")
         self.size_box = size_box
@@ -1434,7 +1441,7 @@ class GraphPanel(QWidget):
         for w in (self.kind, self.xy_display, self.center, self.error, self.style, self.palette, self.bar_style,
                   self.legend, self.font, self.hist_norm, self.hist_style, self.heat_mode, self.heat_cmap,
                   self.heat_scale, self.label_angle, self.outline, self.cap_size, self.error_colour,
-                  self.point_colour, self.xy_markers, self.heat_fmt, self.tol_mode):
+                  self.point_colour, self.xy_markers, self.heat_fmt, self.tol_mode, self.bracket_spacing):
             w.currentTextChanged.connect(self._changed)
         for w in (self.y_band_min, self.y_band_max, self.x_band_min, self.x_band_max, self.heat_min, self.heat_max):
             w.editingFinished.connect(self._changed)
@@ -2049,8 +2056,7 @@ class OrderList(QListWidget):
             b.toggled.connect(lambda *_: self.viewport().update())
         self.fmt = QToolButton(text="Aa")
         self.fmt.setToolTip("Rename or format the selected name, also part of it: select the letters, then "
-                            "italic, bold, superscript… (e.g. italic At in AtPhy). Double-click a name does "
-                            "the same.")
+                            "italic, bold, superscript … Double-click a name does the same.")
         self.fmt.clicked.connect(lambda: self.format_item(self.currentItem() or self.item(0)))
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._menu)

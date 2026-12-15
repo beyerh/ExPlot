@@ -621,6 +621,29 @@ def test_untick_second_axis_gives_one_axis():
     w.close()
 
 
+
+def test_label_editor_formats_the_selected_letters():
+    from explot.ui.label_editor import LabelEditor
+    d = LabelEditor("$\\mathit{Mp}$PIF\\n(1-423)")
+    assert d.rich_mode and d.rich.toPlainText() == "MpPIF\n(1-423)"
+
+    def select(word):
+        d.rich.setTextCursor(d.rich.document().find(word))
+    select("PIF")
+    d.toggle("b")
+    assert d.text() == "$\\mathit{Mp}\\mathbf{PIF}$\\n(1-423)"
+    d.toggle("b")                                           # pressed again: off
+    select("Mp")
+    d.toggle("i")
+    select("423")
+    d.toggle("^")
+    assert d.text() == "MpPIF\\n(1-$^{423}$)"
+    d.close()
+    d = LabelEditor("$\\frac{1}{2}$ x")                      # not shown as text: edited as code
+    assert not d.rich_mode and d.show_code.isChecked() and d.text() == "$\\frac{1}{2}$ x"
+    d.close()
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

@@ -448,6 +448,49 @@ def test_estimation_difference_and_ci():
         assert any(abs(xy[0, 1] - lo) < 1e-7 for xy in main) and any(abs(xy[-1, 1] - hi) < 1e-7 for xy in main)
 
 
+
+def test_new_line_in_a_renamed_name():
+    from explot.labels import newlines
+    assert newlines("$\\nu$ A\\nB") == "$\\nu$ A\nB"           # never inside math
+    df = pd.DataFrame({"C": ["a", "b"] * 3, "G": ["x"] * 3 + ["y"] * 3, "V": range(6)})
+    spec = PlotSpec(kind="Bar", x="C", y=["V"], group="G",
+                    categories={"x": {"order": ["a", "b"], "rename": {"b": "$\\mathit{Mp}$PIF\\n(1-423)"}},
+                                "group": {"order": ["x", "y"], "rename": {"y": "y\\nz"}}})
+    fig = Figure()
+    render(df, spec, fig)
+    ax = fig.axes[0]
+    assert [t.get_text() for t in ax.get_xticklabels()][1] == "$\\mathit{Mp}$PIF\n(1-423)"
+    assert "y\nz" in [t.get_text() for t in ax.get_legend().get_texts()]
+
+
+
+def test_compact_brackets_and_a_y_maximum_below_them():
+    rng = np.random.default_rng(3)
+    means = {"a": (50, 35, 18), "b": (70, 40, 14), "c": (34, 29, 7)}
+    rows = [(c, g, m + rng.normal(0, m * 0.05)) for c, ms in means.items() for g, m in zip("xyz", ms)
+            for _ in range(3)]
+    df = pd.DataFrame(rows, columns=["C", "G", "V"])
+
+    def draw(**kw):
+        spec = PlotSpec(kind="Bar", x="C", y=["V"], group="G", stats=True, **kw)
+        fig = Figure()
+        render(df, spec, fig)
+        return fig, fig.axes[0]
+    tops = [draw(bracket_spacing=m)[1].get_ylim()[1] for m in ("Compact", "Medium", "Relaxed")]
+    assert tops[0] < tops[1] < tops[2] and tops[0] < tops[2] * 0.85  # less room for the brackets
+    assert PlotSpec().bracket_spacing == "Compact"
+    fig, ax = draw(bracket_spacing="Compact", y_max=60.0)
+    assert ax.get_ylim()[1] == 60.0                                   # the user's top is kept
+    r = fig.canvas.get_renderer()
+    stats = [a for a in ax.get_children() if a.get_gid() == "explot:stats"]
+    top = max(a.get_window_extent(r).y1 for a in stats)
+    assert top > ax.get_window_extent(r).y1                           # brackets above the axis
+    assert ax.get_legend().get_window_extent(r).y0 >= top             # the legend above them
+    fig, ax = draw(title="T")
+    r = fig.canvas.get_renderer()
+    assert ax.title.get_window_extent(r).y0 >= ax.get_legend().get_window_extent(r).y1 - 1  # title above
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0

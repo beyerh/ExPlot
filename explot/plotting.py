@@ -18,7 +18,7 @@ import pandas as pd
 import seaborn as sns
 
 from . import palettes as palettes_lib
-from .labels import plain, safe
+from .labels import newlines, plain, safe
 from matplotlib.ticker import AutoMinorLocator, MultipleLocator
 from scipy import stats as sstats
 
@@ -205,6 +205,7 @@ class PlotSpec:
     y2_marker: str = "Squares"                   # Y2_MARKERS
     y2_color: str = "Spine, ticks and label"     # Y2_COLORS: axis coloured like its series
     star_scale: float = 1.2                      # stars / ns relative to the font size (ExPlot 0.8: 12 pt at 10 pt)
+    bracket_spacing: str = "Compact"             # BRACKET_SPACING: how close to the data and to each other
     error_col: str = ""                          # XY: column with precomputed SD / SEM per row
     hide_x: bool = False                         # figure panels: X axis title and tick labels left out
     hide_y: bool = False                         # (a neighbour in the figure shows the same axis)
@@ -703,7 +704,7 @@ def _colour_slots(spec, names):
         order = cfg.get("order") or []
         if not cfg.get("hidden") or not order:
             continue
-        rename = {str(k): str(v) for k, v in (cfg.get("rename") or {}).items() if str(v).strip()}
+        rename = renames(cfg)
         slot = {rename.get(str(o), str(o)): i for i, o in enumerate(order)}
         if all(n in slot for n in names):
             return [slot[n] for n in names]
@@ -745,6 +746,7 @@ def _legend(ax, spec, handles, labels, title, **kw):
         leg = ax.legend(handles, labels, loc=loc, bbox_to_anchor=anchor, ncol=cols or min(len(labels), 4),
                         borderaxespad=0, columnspacing=1.2, **common, **kw)
         leg._explot_bottom = pos == "Bottom"
+        leg._explot_top = pos == "Top"
     elif pos == LEGEND_DRAGGED and spec.legend_pos:      # dragged with the mouse: looks like "Top"
         common["title"] = None
         kw.setdefault("handlelength", 2.0)
@@ -792,12 +794,18 @@ def _shown_groups(data, value, hue, spec):
     return data
 
 
+def renames(cfg):
+    """{original: new name} of the renamed categories; \\n typed in a name starts a new line."""
+    return {str(k): newlines(str(v)) for k, v in ((cfg or {}).get("rename") or {}).items()
+            if str(v).strip()}
+
+
 def apply_categories(data, col, cfg):
     """Leave out hidden categories and rename the others (keys are str(original value))."""
     if not cfg or not col or col not in data.columns:
         return data
     hidden = set(map(str, cfg.get("hidden", [])))
-    rename = {str(k): v for k, v in cfg.get("rename", {}).items() if str(v).strip()}
+    rename = renames(cfg)
     if hidden:
         data = data[~data[col].map(str).isin(hidden)]
     if rename:
@@ -810,7 +818,7 @@ def ordered(levels, cfg):
     """Levels in the user's order (unknown levels keep their place at the end)."""
     if not cfg or not cfg.get("order"):
         return levels
-    rename = {str(k): str(v) for k, v in cfg.get("rename", {}).items() if str(v).strip()}
+    rename = renames(cfg)
     pos = {rename.get(str(o), str(o)): i for i, o in enumerate(cfg["order"])}
     return sorted(levels, key=lambda lv: pos.get(str(lv), len(pos)))
 
@@ -1325,15 +1333,33 @@ def _draw_brackets_(ax, result, data, x, value, hue, order, hue_order, spec):
     length = _value_length_pt(spec)
     r = _marker_radius_pt(spec)
     text_h = spec.font_size * spec.star_scale
+    sp = BRACKET_SPACING.get(spec.bracket_spacing, BRACKET_SPACING["Compact"])
+    compact = sp["glyph"]
+    glyph = {sym: _glyph_extent(sym, text_h, spec.font) for _, _, sym, _ in items}
 
     def layout(upp, f=1.0):
         """Bracket heights; sizes are in points (upp = data units per point), so the gaps
-        are the same on paper whatever the axis range. f < 1 packs them tighter."""
-        gap, tick, step = (r + 5) * f * upp, 3 * f * upp, (text_h + 4) * f * upp
+        are the same on paper whatever the axis range. f < 1 packs them tighter.  The narrowest
+        brackets first, and of those the one that can sit lowest, so a bracket over a short bar is not
+        stacked on top of its neighbour's.  Compact: the stars sit just above the line (their drawn
+        height, not the height of a line of text) and the brackets close above the data."""
+        gap, tick = (r + sp["gap"]) * f * upp, sp["tick"] * f * upp
         tops, out, highest = dict(tops0), [], max(tops0.values())
-        for a, b, sym, k in sorted(items, key=lambda t: (t[1] - t[0], t[0])):
-            y = max(h for p, h in tops.items() if a - 1e-6 <= p <= b + 1e-6) + gap
-            out.append((a, b, sym, y, tick, upp, k))
+
+        def base(item):
+            return max(h for p, h in tops.items() if item[0] - 1e-6 <= p <= item[1] + 1e-6)
+        rest = list(items)
+        while rest:
+            width = min(b - a for a, b, _, _ in rest)
+            a, b, sym, k = min((t for t in rest if t[1] - t[0] <= width + 1e-6), key=lambda t: (base(t), t[0]))
+            rest.remove((a, b, sym, k))
+            y = base((a, b)) + gap
+            if compact:
+                lo, hi = glyph[sym]
+                text_y, step = y + (sp["above"] - lo) * f * upp, (hi - lo + sp["above"] + sp["space"]) * f * upp
+            else:
+                text_y, step = y + (1 if sym != "ns" else 2) * f * upp, (text_h + 4) * f * upp
+            out.append((a, b, sym, y, tick, text_y, k))
             for p in tops:
                 if a - 1e-6 <= p <= b + 1e-6:
                     tops[p] = y + step
@@ -1342,13 +1368,19 @@ def _draw_brackets_(ax, result, data, x, value, hue, order, hue_order, spec):
 
     top0 = fwd(ax.get_ylim()[1])
     upp = (top0 - ylo) / length or 1.0
+    f = 1.0
+    if spec.y_max is not None and (spec.y_max > 0 or not log):
+        # the user's top: the axis keeps it, the brackets go above it as needed (drawn unclipped)
+        upp = (fwd(spec.y_max) - ylo) / length or 1.0
+        out, highest = layout(upp)
+        _bracket_artists(ax, out, f, text_h, spec, inv, compact)
+        return
     for _ in range(8):      # the brackets raise the top of the axis, which changes units per point
         out, highest = layout(upp)
         upp = (max(highest, top0) - ylo) / length or 1.0
     out, highest = layout(upp)
     # The data keep at least a third of the axis. Brackets that need more room than that would
     # squeeze the data to a line (the stack grows with the axis it raises): pack them tighter.
-    f = 1.0
     data_top = max(max(tops0.values()), ylo + 1e-12)
     upp_cap = max(top0 - ylo, (data_top - ylo) * 5) / length
     if upp > upp_cap * 1.001:
@@ -1367,17 +1399,44 @@ def _draw_brackets_(ax, result, data, x, value, hue, order, hue_order, spec):
                 f"{len(items)} significance brackets do not fit on a graph {length / 72:g} in tall, so they "
                 f"are drawn smaller. Make the graph about {need_in:g} in tall (Graph › Size), compare each "
                 f"group with a control, or show fewer comparisons.")
-    size = text_h * min(1.0, max(f / 0.65, 0.45))   # first the spacing tightens, then the stars shrink
-    for a, b, sym, y, tick, u, k in out:
-        line, = ax.plot([a, a, b, b], [inv(y - tick), inv(y), inv(y), inv(y - tick)], color="black",
-                        linewidth=spec.line_width * min(1.0, max(f / 0.65, 0.5)), clip_on=False, zorder=25)
-        label = ax.text((a + b) / 2, inv(y + (1 if sym != "ns" else 2) * u * f), sym, ha="center",
-                        va="bottom", fontsize=size, zorder=25)
-        for artist in (line, label):
-            artist.explot_comparison = k        # which comparison (Results table row) it shows
+    _bracket_artists(ax, out, f, text_h, spec, inv, compact)
     ylo_, yhi = ax.get_ylim()
     ax.set_ylim(ylo_, max(yhi, inv(highest)))
     _thin_ticks(ax, spec)
+
+
+# Significance brackets (points): gap = clearance above the marker edge + leg length; tick = leg length;
+# above = stars over the line; space = between the stars and the next bracket.  "glyph": measure the drawn
+# stars (they sit high in a line of text) instead of reserving a whole line.  Relaxed is ExPlot 0.8's.
+BRACKET_SPACING = {
+    "Compact": dict(gap=4, tick=2, above=1.5, space=1.5, glyph=True),
+    "Medium": dict(gap=5, tick=3, above=3, space=3, glyph=True),
+    "Relaxed": dict(gap=5, tick=3, glyph=False),
+}
+
+
+def _glyph_extent(sym, size, font):
+    """Bottom and top of the drawn symbol above its baseline, in points (a star sits high in its line)."""
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.textpath import TextPath
+    try:
+        e = TextPath((0, 0), sym, size=size, prop=FontProperties(family=font)).get_extents()
+        if e.height > 0:
+            return float(e.y0), float(e.y1)
+    except Exception:
+        pass
+    return 0.0, size * 0.75
+
+
+def _bracket_artists(ax, out, f, text_h, spec, inv, compact):
+    size = text_h * min(1.0, max(f / 0.65, 0.45))   # first the spacing tightens, then the stars shrink
+    for a, b, sym, y, tick, text_y, k in out:
+        line, = ax.plot([a, a, b, b], [inv(y - tick), inv(y), inv(y), inv(y - tick)], color="black",
+                        linewidth=spec.line_width * min(1.0, max(f / 0.65, 0.5)), clip_on=False, zorder=25)
+        label = ax.text((a + b) / 2, inv(text_y), sym, ha="center", va="baseline" if compact else "bottom",
+                        fontsize=size, zorder=25, clip_on=False)
+        for artist in (line, label):
+            artist.explot_comparison = k        # which comparison (Results table row) it shows
 
 
 def _keep_tick_step(ax, spec):
@@ -2419,6 +2478,29 @@ def _bottom_legend(main):
     leg.set_bbox_to_anchor((0.5, y), transform=main.transAxes)
 
 
+def _top_legend(main):
+    """A "Top" legend goes above significance brackets that stand above the axis (a Y maximum below
+    them), and a graph title above the legend."""
+    leg = main.get_legend()
+    if leg is None or not getattr(leg, "_explot_top", False):
+        return
+    r = _renderer(main.figure)
+    ax_bb = main.get_window_extent(r)
+    if ax_bb.height <= 0:
+        return
+    tops = [a.get_window_extent(r).y1 for a in main.get_children()
+            if a.get_gid() == "explot:stats" and a.get_visible() and a is not leg]
+    if tops:
+        y = (max(tops) - ax_bb.y0) / ax_bb.height + 0.04
+        if y > 1.04:
+            leg.set_bbox_to_anchor((0.5, y), transform=main.transAxes)
+    title = main.title
+    if title.get_text() and title.get_visible():
+        top = leg.get_window_extent(r).y1          # the legend box has its own padding
+        main._autotitlepos = False          # matplotlib would put it back just above the axes
+        title.set_y((top - ax_bb.y0) / ax_bb.height)
+
+
 def axis_info(ax, spec):
     """The numeric axes of a graph, for a figure that gives several panels one range: limits, log scale,
     title and tick step.  Graphs whose axes cannot be shared (heatmaps, two Y axes, broken or lying axes,
@@ -2471,7 +2553,7 @@ def _wrap_titles(fig, main):
             text = label.get_text()
             if not text or not label.get_visible():
                 continue
-            text = text.replace("\\n", "\n")
+            text = newlines(text)
             label.set_text(text)
             box = a.get_window_extent(r)
             room = (box.height if vertical else box.width) * 1.15
@@ -2518,6 +2600,7 @@ def fit_plot_area(fig, main, spec, placement=None):
         _place(fig, main, bw, bh, x, y, w, h)
         _wrap_titles(fig, main)
         _bottom_legend(main)
+        _top_legend(main)
         return (bw, bh), (x, y)
     if not isinstance(fig, Figure):
         # a sub-figure without a layout: centre the plot area
@@ -2534,6 +2617,7 @@ def fit_plot_area(fig, main, spec, placement=None):
     renderer = _renderer(fig)
     _wrap_titles(fig, main)
     _bottom_legend(main)
+    _top_legend(main)
     bbox = _content_bbox(fig, renderer)         # inches
     x0, y0 = bbox.x0 - PAD, bbox.y0 - PAD
     nw, nh = bbox.width + 2 * PAD, bbox.height + 2 * PAD

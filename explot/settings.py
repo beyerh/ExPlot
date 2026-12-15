@@ -100,6 +100,7 @@ GRAPH = (
     _s("font", "Arial", C, style=True),
     _s("font_size", 10.0, N, style=True),
     _s("star_scale", 120, N, "percent", style=True),
+    _s("bracket_spacing", "Compact", C, style=True),
     _s("size_preset", "ExPlot default (3.8 × 3.8 cm)", C, field="", style=True),
     _s("width", 3.81, N, "cm", style=True),
     _s("height", 3.81, N, "cm", style=True),
