@@ -648,6 +648,10 @@ class MainWindow(QMainWindow):
 
         self.stats_panel = StatsPanel()
         self.stats_panel.changed.connect(self.schedule)
+        # star size and bracket spacing belong to the graph's look (saved with it), shown with the statistics
+        sf = self.stats_panel.graph_form
+        sf.insertRow(1, "Spacing", gp.bracket_spacing)
+        sf.insertRow(2, "Star size", gp.star_scale)
         self.stats_panel.guide_requested.connect(self.show_wizard)
         self.fit_panel = FitPanel(self.models)
         self.fit_panel.changed.connect(self.schedule)
@@ -2665,6 +2669,10 @@ class MainWindow(QMainWindow):
             fresh = StatsPanel()
             self.stats_panel.set_state({**fresh.state(), **(saved["stats"] or {})})
             fresh.deleteLater()
+            gp = self.graph_panel             # its star size and bracket spacing sit on this tab
+            d = {**settings_lib.defaults(), **(saved["graph"] or {})}
+            gp.set_state({k: d[k] for k in d if isinstance(getattr(gp, k, None), QWidget)
+                          and self.stats_panel.isAncestorOf(getattr(gp, k))})
         else:
             fresh = FitPanel(self.models)
             keep = self.fit_panel.state()

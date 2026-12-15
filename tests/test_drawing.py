@@ -478,7 +478,7 @@ def test_compact_brackets_and_a_y_maximum_below_them():
         return fig, fig.axes[0]
     tops = [draw(bracket_spacing=m)[1].get_ylim()[1] for m in ("Compact", "Medium", "Relaxed")]
     assert tops[0] < tops[1] < tops[2] and tops[0] < tops[2] * 0.85  # less room for the brackets
-    assert PlotSpec().bracket_spacing == "Compact"
+    assert PlotSpec().bracket_spacing == "Medium"
     fig, ax = draw(bracket_spacing="Compact", y_max=60.0)
     assert ax.get_ylim()[1] == 60.0                                   # the user's top is kept
     r = fig.canvas.get_renderer()

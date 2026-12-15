@@ -205,7 +205,7 @@ class PlotSpec:
     y2_marker: str = "Squares"                   # Y2_MARKERS
     y2_color: str = "Spine, ticks and label"     # Y2_COLORS: axis coloured like its series
     star_scale: float = 1.2                      # stars / ns relative to the font size (ExPlot 0.8: 12 pt at 10 pt)
-    bracket_spacing: str = "Compact"             # BRACKET_SPACING: how close to the data and to each other
+    bracket_spacing: str = "Medium"              # BRACKET_SPACING: how close to the data and to each other
     error_col: str = ""                          # XY: column with precomputed SD / SEM per row
     hide_x: bool = False                         # figure panels: X axis title and tick labels left out
     hide_y: bool = False                         # (a neighbour in the figure shows the same axis)
@@ -1333,7 +1333,7 @@ def _draw_brackets_(ax, result, data, x, value, hue, order, hue_order, spec):
     length = _value_length_pt(spec)
     r = _marker_radius_pt(spec)
     text_h = spec.font_size * spec.star_scale
-    sp = BRACKET_SPACING.get(spec.bracket_spacing, BRACKET_SPACING["Compact"])
+    sp = BRACKET_SPACING.get(spec.bracket_spacing, BRACKET_SPACING["Medium"])
     compact = sp["glyph"]
     glyph = {sym: _glyph_extent(sym, text_h, spec.font) for _, _, sym, _ in items}
 

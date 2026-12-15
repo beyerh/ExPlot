@@ -240,6 +240,7 @@ class StatsPanel(QWidget):
         self.bracket_style = combo(BRACKET_STYLES)
         form.addRow("Style", self.bracket_style)
         form.addRow(self.show_ns)
+        self.graph_form = form          # the window adds the graph panel's star size and bracket spacing
         lay.addWidget(box)
         lay.addStretch(1)
 
@@ -1418,14 +1419,13 @@ class GraphPanel(QWidget):
         self.star_scale = QSpinBox(minimum=50, maximum=200, singleStep=10, value=120, suffix=" %")
         self.star_scale.setToolTip("Size of the significance stars and ns, relative to the font size "
                                    "(120 %: 12 pt stars with 10 pt text, as in ExPlot 0.8).")
-        form.addRow("Stars", self.star_scale)
         from ..plotting import BRACKET_SPACING
-        self.bracket_spacing = combo(list(BRACKET_SPACING), "Compact")
+        self.bracket_spacing = combo(list(BRACKET_SPACING), "Medium")
         self.bracket_spacing.setToolTip(
-            "Significance brackets. Compact: close to the bars and to each other, the stars right on the line, "
-            "so they take less height; Medium and Relaxed: more space around them. With a Y maximum set, brackets that "
-            "do not fit stand above the axis.")
-        form.addRow("Brackets", self.bracket_spacing)
+            "Space around the significance brackets. Compact: close to the bars and to each other, the stars "
+            "right on the line, so they take the least height; Relaxed: the most room (ExPlot 0.8). With a Y "
+            "maximum set, brackets that do not fit stand above the axis.")
+        # star size and bracket spacing: shown on the Statistics tab (the window puts them there)
         lay.addWidget(box)
         size_box, form = form_box("Size")
         self.size_box = size_box
