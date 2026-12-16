@@ -248,7 +248,29 @@ def plates():
     close(w)
 
 
-# ---------------------------------------------------------------- 7 figures and export
+# ---------------------------------------------------------------- 7 qPCR
+@shot
+def qpcr():
+    w = window()
+    w._go_view(5)
+    pg = w.qpcr_page
+    pg._recompute()
+    pg.mode.setCurrentText("Ct")
+    pg.view.selected = set(pg._flags[0]["wells"]) if pg._flags else set()
+    pg._selection()
+    settle(w)
+    save(w, "07_qpcr")
+    pg.side.setCurrentIndex(1)
+    settle(w)
+    save(pg.side, "07_qpcr_analysis")
+    pg.make_sheet()
+    settle(w, 60)
+    save(w, "07_qpcr_graph")
+    w.qpcr_page.runs = []
+    close(w)
+
+
+# ---------------------------------------------------------------- 8 figures and export
 @shot
 def figures():
     w = window()
@@ -262,7 +284,7 @@ def figures():
     for gid in ids[1:]:
         w.figure_page.add_graph(gid)
     settle(w, 60)
-    save(w, "07_figure")
+    save(w, "08_figure")
     close(w)
 
 

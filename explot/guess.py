@@ -102,6 +102,16 @@ def guess(df):
                        tip="Only summary values: Analyze › t-test or ANOVA from mean, SD and n tests them.")
             return out
 
+    # --- qPCR results (qPCR tab, ΔΔCt): fold change per gene and condition
+    fold = next((c for c in values if str(c).strip().lower() == "fold change"), None)
+    if fold is not None and "Gene" in cols:
+        cond = next((c for c in ("Condition", "Sample") if c in cols and levels[c] >= 2), None)
+        many = levels["Gene"] > 1
+        out.update(kind="Bar", x="Gene" if many or cond is None else cond, y=[fold], group=cond if many else None,
+                   why="qPCR fold changes",
+                   tip="Fold changes: the statistics compare their logarithms (log2 fold change, ΔΔCt), as usual for qPCR")
+        return out
+
     # --- qPCR: Ct values per sample and target gene
     ct = next((c for c in values if CT_WORDS.search(str(c))), None)
     target = next((c for c in cats if TARGET_WORDS.search(str(c))), None)
@@ -109,7 +119,7 @@ def guess(df):
         sample = next((c for c in cats if c != target and SAMPLE_WORDS.search(str(c))), None)
         cond = next((c for c in cats if c not in (target, sample)), None)
         out.update(kind="Bar", x=target, y=[ct], group=cond, replicate=sample, why=f"Ct values per '{target}'",
-                   tip="Ct values: Analyze › qPCR relative expression (ΔΔCt) turns them into fold changes.")
+                   tip="Ct values: Analyze › qPCR relative expression from Ct values turns them into fold changes (ΔΔCt).")
         return out
 
     # --- survival: a time column and a 0/1 event column

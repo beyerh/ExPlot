@@ -5,7 +5,7 @@ import json
 
 import numpy as np
 import pandas as pd
-from PySide6.QtCore import QRectF, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QInputDialog,
@@ -57,6 +57,12 @@ class PlateView(QWidget):
     menuWanted = Signal(object)
 
     LEFT, TOP = 22, 20
+    # what the view shows of a well's info(); the qPCR page uses its own
+    type_marks = TYPE_MARK
+    type_fill = {"Blank": "#ececec"}
+    tip_keys = (("sample", "Sample"), ("treatment", "Treatment"), ("replicate", "Replicate"))
+    value_label = "Result"
+    empty_text = "Import a plate reader export (Import…)\nor choose a data sheet with plate data."
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -85,11 +91,13 @@ class PlateView(QWidget):
                 w = f"{ROW_LETTERS[hit[1]]}{hit[2] + 1}"
                 i = self.plate.info(w)
                 lines = [f"<b>{w}</b> · {i['type']}"]
-                for k in ("sample", "treatment", "replicate"):
-                    if i[k] not in ("", None):
-                        lines.append(f"{k.capitalize()}: {html.escape(str(i[k]))}")
+                for k, label in self.tip_keys:
+                    if i.get(k) not in ("", None):
+                        lines.append(f"{label}: {html.escape(str(i[k]))}")
+                if i.get("excluded"):
+                    lines.append("<i>excluded</i>" + (f": {html.escape(i['note'])}" if i.get("note") else ""))
                 if self.values is not None and w in self.values.index:
-                    lines.append(f"Result: {_fmt(self.values[w])}")
+                    lines.append(f"{self.value_label}: {_fmt(self.values[w])}")
                 QToolTip.showText(e.globalPos(), "<br>".join(lines), self)
             else:
                 from PySide6.QtWidgets import QToolTip
@@ -222,8 +230,7 @@ class PlateView(QWidget):
         if plate is None:
             p.setPen(muted_c)
             p.setFont(self.font())
-            p.drawText(self.rect().adjusted(self.LEFT, self.TOP, 0, 0), Qt.AlignCenter,
-                       "Import a plate reader export (Import…)\nor choose a data sheet with plate data.")
+            p.drawText(self.rect().adjusted(self.LEFT, self.TOP, 0, 0), Qt.AlignCenter, self.empty_text)
             return
         names = list(dict.fromkeys(plate.info(wl)["sample"] for wl in plate.wells()
                                    if plate.info(wl)["type"] != "Empty" and plate.info(wl)["sample"]))
@@ -251,8 +258,8 @@ class PlateView(QWidget):
                 fill.setAlpha(110 if kin else 255)
             elif empty:
                 fill = QColor(pal.color(pal.ColorRole.Base))
-            elif info["type"] == "Blank":
-                fill = QColor("#ececec")
+            elif info["type"] in self.type_fill:
+                fill = QColor(self.type_fill[info["type"]])
             else:
                 fill = colour_of.get(info["sample"], QColor("#eeeeee"))
             p.fillPath(path, fill)
@@ -267,6 +274,10 @@ class PlateView(QWidget):
             ink_muted.setAlpha(150)
             p.setPen(QPen(QColor(0, 0, 0, 40), 1))
             p.drawPath(path)
+            if info.get("excluded"):            # left out of the analysis: crossed
+                p.setPen(QPen(QColor(192, 57, 43, 170), 1.6))
+                p.drawLine(rect.topLeft() + QPointF(4, 4), rect.bottomRight() - QPointF(4, 4))
+                p.drawLine(rect.topRight() + QPointF(-4, 4), rect.bottomLeft() + QPointF(4, -4))
             if kin and well in self.read.data:
                 y = self.read.data[well].to_numpy(float)
                 ok = np.isfinite(y)
@@ -293,7 +304,7 @@ class PlateView(QWidget):
                         bad = A.failed(det.at[well, "ok"])
                         p.setPen(QPen(QColor("#c0392b" if bad else "#1f77b4"), 2.0))
                         p.drawLine(int(x0), int(rect.bottom() - 2), int(x1), int(rect.bottom() - 2))
-            mark = TYPE_MARK.get(info["type"])
+            mark = self.type_marks.get(info["type"])
             if mark:
                 p.fillRect(QRectF(rect.left() + 1, rect.top() + 1, 4, rect.height() - 2), QColor(mark))
             p.setPen(ink)
@@ -312,7 +323,7 @@ class PlateView(QWidget):
                 continue
             if empty:
                 continue
-            lines = [info["sample"] or ("Blank" if info["type"] == "Blank" else "")]
+            lines = [info["sample"] or (info["type"] if info["type"] in self.type_fill else "")]
             if info["treatment"]:
                 lines.append(str(info["treatment"]))
             p.setFont(small)

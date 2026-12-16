@@ -1,8 +1,8 @@
 # ExPlot tutorial
 
 Every picture comes from ExPlot with its built-in example data, so you can follow along: start ExPlot and
-click **Example data**. The 36 example sheets open in the navigator on the left, and four example plates
-open on the Plates tab.
+click **Example data**. The 36 example sheets open in the navigator on the left, four example plates
+open on the Plates tab, and an example run opens on the qPCR tab.
 
 1. [Your first graph](#1-your-first-graph)
 2. [Graph types and style](#2-graph-types-and-style)
@@ -10,7 +10,8 @@ open on the Plates tab.
 4. [Replicates and SuperPlots](#4-replicates-and-superplots)
 5. [Curve fitting](#5-curve-fitting)
 6. [Plate reader data](#6-plate-reader-data)
-7. [Figures and export](#7-figures-and-export)
+7. [qPCR](#7-qpcr)
+8. [Figures and export](#8-figures-and-export)
 
 ---
 
@@ -225,9 +226,67 @@ The tests compare the experiment means as independent groups. If the conditions 
 together (the same day, culture or transfection), **Use paired tests** in Results compares them within each
 experiment instead.
 
-## 7. Figures and export
+## 7. qPCR
 
-![Figure](img/07_figure.png)
+![qPCR](img/07_qpcr.png)
+
+The **qPCR** tab turns the results of a qPCR run into relative expression (fold changes). Export the run
+from the instrument software as Excel or CSV. For qPCRsoft (qTOWER), use the results table and, if you
+like, the melt temperatures (Tm). Then use **Import…** or drop the files on the tab. The project files
+(`.rtpx`) cannot be read. A Tm export of the same run (same date and device) joins the run it belongs to.
+
+New to qPCR? **qPCR guide…** on the tab (also in the Help menu) explains what to export and what to assign
+to the wells. It also covers how the analysis works, what the checks mean and how to plan a run.
+
+The example run is simulated: Control and Treated, three biological replicates each, the reference genes
+GAPDH and ACTB, and two genes of interest (IL6 up, SOX2 down), all in technical triplicate, with NTC and
+no-RT wells.
+
+**Layout.** Select wells (drag, or click a row letter or column number) and say what they hold:
+- **Type**: a sample, a control (NTC, no RT), a standard …
+- **Sample**: the cDNA.
+- **Gene**.
+- **Condition**: the group, e.g. Control or Treated.
+- **Replicate**: the independent experiment.
+
+Wells with the same sample and gene are technical replicates and are averaged. Names written two ways
+(GAPDH and GADPH, Fluc and fluc) would count as two genes: **Check names…** writes them one way. **Show**
+colours the wells by Ct or Tm.
+
+**Checks** lists what to look at. Click a line to select its wells. The checks cover:
+- technical replicates that differ (SD above 0.5 cycles);
+- late Ct (above 35) and wells without a Ct;
+- controls that amplify (contamination, or primer dimers if very late);
+- wells that melt at another temperature than their gene;
+- reference genes that change between conditions.
+
+Nothing is left out by itself. **Exclude wells…** crosses wells out, with the reason, and the result
+follows. In the example, one IL6 well of *Treated 2* is off its replicates.
+
+![qPCR analysis](img/07_qpcr_analysis.png)
+
+**Analysis** chooses the reference genes (common ones are ticked for you), the control group and the
+amplification efficiency of each gene. Each sample is normalised to its reference genes (their geometric
+mean when there are several) and compared with the mean of the control group:
+- With 100 % efficiency for every gene this is the ΔΔCt method (Livak & Schmittgen).
+- With measured efficiencies (from a standard curve or LinRegPCR) the result is corrected (Pfaffl).
+
+The methods text says which was used.
+
+![qPCR graph](img/07_qpcr_graph.png)
+
+Ct values that are already in a table (pasted from Excel or from another instrument) don't need the tab:
+**Analyze › qPCR relative expression from Ct values…** maps the columns and does the same calculation.
+
+**Create data sheet ›** makes a sheet with one row per sample and gene of interest: Ct, ΔCt, ΔΔCt, log2
+fold change and fold change. It stays linked to the run, so a change of the layout or the analysis updates
+it. The first graph shows the fold change per gene and condition. The statistics compare the logarithms
+(log2 fold change, ΔΔCt), which is right for fold changes. With *Replicate* named, n is the number of
+biological replicates, not wells.
+
+## 8. Figures and export
+
+![Figure](img/08_figure.png)
 
 A **figure** puts several graphs on one page as panels A, B, C…:
 - Fit the page to a journal column width.

@@ -1,0 +1,304 @@
+{
+ "qTOWER_example_run.xls": {
+  "add": [
+   "qTOWER_example_run_Tm.xls"
+  ],
+  "layout": {
+   "A1": {
+    "condition": "Control",
+    "replicate": 1
+   },
+   "A2": {
+    "condition": "Control",
+    "replicate": 1
+   },
+   "A3": {
+    "condition": "Control",
+    "replicate": 1
+   },
+   "A4": {
+    "condition": "Control",
+    "replicate": 2
+   },
+   "A5": {
+    "condition": "Control",
+    "replicate": 2
+   },
+   "A6": {
+    "condition": "Control",
+    "replicate": 2
+   },
+   "A7": {
+    "condition": "Control",
+    "replicate": 3
+   },
+   "A8": {
+    "condition": "Control",
+    "replicate": 3
+   },
+   "A9": {
+    "condition": "Control",
+    "replicate": 3
+   },
+   "B1": {
+    "condition": "Treated",
+    "replicate": 1
+   },
+   "B2": {
+    "condition": "Treated",
+    "replicate": 1
+   },
+   "B3": {
+    "condition": "Treated",
+    "replicate": 1
+   },
+   "B4": {
+    "condition": "Treated",
+    "replicate": 2
+   },
+   "B5": {
+    "condition": "Treated",
+    "replicate": 2
+   },
+   "B6": {
+    "condition": "Treated",
+    "replicate": 2
+   },
+   "B7": {
+    "condition": "Treated",
+    "replicate": 3
+   },
+   "B8": {
+    "condition": "Treated",
+    "replicate": 3
+   },
+   "B9": {
+    "condition": "Treated",
+    "replicate": 3
+   },
+   "C1": {
+    "condition": "Control",
+    "replicate": 1
+   },
+   "C2": {
+    "condition": "Control",
+    "replicate": 1
+   },
+   "C3": {
+    "condition": "Control",
+    "replicate": 1
+   },
+   "C4": {
+    "condition": "Control",
+    "replicate": 2
+   },
+   "C5": {
+    "condition": "Control",
+    "replicate": 2
+   },
+   "C6": {
+    "condition": "Control",
+    "replicate": 2
+   },
+   "C7": {
+    "condition": "Control",
+    "replicate": 3
+   },
+   "C8": {
+    "condition": "Control",
+    "replicate": 3
+   },
+   "C9": {
+    "condition": "Control",
+    "replicate": 3
+   },
+   "D1": {
+    "condition": "Treated",
+    "replicate": 1
+   },
+   "D2": {
+    "condition": "Treated",
+    "replicate": 1
+   },
+   "D3": {
+    "condition": "Treated",
+    "replicate": 1
+   },
+   "D4": {
+    "condition": "Treated",
+    "replicate": 2
+   },
+   "D5": {
+    "condition": "Treated",
+    "replicate": 2
+   },
+   "D6": {
+    "condition": "Treated",
+    "replicate": 2
+   },
+   "D7": {
+    "condition": "Treated",
+    "replicate": 3
+   },
+   "D8": {
+    "condition": "Treated",
+    "replicate": 3
+   },
+   "D9": {
+    "condition": "Treated",
+    "replicate": 3
+   },
+   "E1": {
+    "condition": "Control",
+    "replicate": 1
+   },
+   "E2": {
+    "condition": "Control",
+    "replicate": 1
+   },
+   "E3": {
+    "condition": "Control",
+    "replicate": 1
+   },
+   "E4": {
+    "condition": "Control",
+    "replicate": 2
+   },
+   "E5": {
+    "condition": "Control",
+    "replicate": 2
+   },
+   "E6": {
+    "condition": "Control",
+    "replicate": 2
+   },
+   "E7": {
+    "condition": "Control",
+    "replicate": 3
+   },
+   "E8": {
+    "condition": "Control",
+    "replicate": 3
+   },
+   "E9": {
+    "condition": "Control",
+    "replicate": 3
+   },
+   "F1": {
+    "condition": "Treated",
+    "replicate": 1
+   },
+   "F2": {
+    "condition": "Treated",
+    "replicate": 1
+   },
+   "F3": {
+    "condition": "Treated",
+    "replicate": 1
+   },
+   "F4": {
+    "condition": "Treated",
+    "replicate": 2
+   },
+   "F5": {
+    "condition": "Treated",
+    "replicate": 2
+   },
+   "F6": {
+    "condition": "Treated",
+    "replicate": 2
+   },
+   "F7": {
+    "condition": "Treated",
+    "replicate": 3
+   },
+   "F8": {
+    "condition": "Treated",
+    "replicate": 3
+   },
+   "F9": {
+    "condition": "Treated",
+    "replicate": 3
+   },
+   "G1": {
+    "condition": "Control",
+    "replicate": 1
+   },
+   "G2": {
+    "condition": "Control",
+    "replicate": 1
+   },
+   "G3": {
+    "condition": "Control",
+    "replicate": 1
+   },
+   "G4": {
+    "condition": "Control",
+    "replicate": 2
+   },
+   "G5": {
+    "condition": "Control",
+    "replicate": 2
+   },
+   "G6": {
+    "condition": "Control",
+    "replicate": 2
+   },
+   "G7": {
+    "condition": "Control",
+    "replicate": 3
+   },
+   "G8": {
+    "condition": "Control",
+    "replicate": 3
+   },
+   "G9": {
+    "condition": "Control",
+    "replicate": 3
+   },
+   "H1": {
+    "condition": "Treated",
+    "replicate": 1
+   },
+   "H2": {
+    "condition": "Treated",
+    "replicate": 1
+   },
+   "H3": {
+    "condition": "Treated",
+    "replicate": 1
+   },
+   "H4": {
+    "condition": "Treated",
+    "replicate": 2
+   },
+   "H5": {
+    "condition": "Treated",
+    "replicate": 2
+   },
+   "H6": {
+    "condition": "Treated",
+    "replicate": 2
+   },
+   "H7": {
+    "condition": "Treated",
+    "replicate": 3
+   },
+   "H8": {
+    "condition": "Treated",
+    "replicate": 3
+   },
+   "H9": {
+    "condition": "Treated",
+    "replicate": 3
+   }
+  },
+  "analysis": {
+   "references": [
+    "GAPDH",
+    "ACTB"
+   ],
+   "control": "Control"
+  }
+ }
+}

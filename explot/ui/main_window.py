@@ -265,6 +265,9 @@ class MainWindow(QMainWindow):
         m.addAction(QAction("Import plate reader data…", self, triggered=self.import_plates,
                             toolTip="A plate reader export: label the wells, analyse endpoint or kinetic reads, "
                                     "ratios and SEAP, and get a data sheet"))
+        m.addAction(QAction("Import qPCR results…", self, triggered=self.import_qpcr,
+                            toolTip="The results export of a qPCR run (qTOWER / qPCRsoft …): label the wells, check "
+                                    "them, and get the relative expression as a data sheet"))
         m.addSeparator()
         m.addAction(QAction("New sheet from clipboard", self, shortcut=QKeySequence("Ctrl+Shift+V"),
                             triggered=self.paste_sheet))
@@ -294,8 +297,9 @@ class MainWindow(QMainWindow):
                              toolTip="AUC of each curve of an XY graph, and of each subject"))
         an.addAction(QAction("Residuals of the curve fit to a new sheet", self, triggered=self.fit_residuals,
                              toolTip="X, Y, curve and residual of every point: graph them to check the fit"))
-        an.addAction(QAction("qPCR relative expression (ΔΔCt)…", self, triggered=self.ddct,
-                             toolTip="Ct values to ΔCt, ΔΔCt and fold change, as a new sheet"))
+        an.addAction(QAction("qPCR relative expression from Ct values…", self, triggered=self.ddct,
+                             toolTip="A sheet of Ct values (one well per row) to ΔCt, ΔΔCt and fold change, as a "
+                                     "new sheet. A run's export with well positions: the qPCR tab."))
         an.addAction(QAction("Many t-tests and volcano plot…", self, triggered=self.many_t_tests,
                              toolTip="One test per gene or protein, with FDR correction"))
         an.addAction(QAction("t-test or ANOVA from mean, SD and n…", self, triggered=self.summary_tests,
@@ -304,7 +308,7 @@ class MainWindow(QMainWindow):
         an.addAction(QAction("Include all excluded values of this sheet", self, triggered=self.include_all))
         v = menu.addMenu("&View")
         for text, idx, key in (("Graph", 0, "Ctrl+1"), ("Data table", 1, "Ctrl+2"), ("Gallery of all graphs", 3, "Ctrl+3"),
-                               ("Plates (plate reader data)", 4, "Ctrl+4")):
+                               ("Plates (plate reader data)", 4, "Ctrl+4"), ("qPCR runs", 5, "Ctrl+5")):
             v.addAction(QAction(text, self, shortcut=QKeySequence(key),
                                 triggered=lambda _=False, i=idx: self._view_shortcut(i)))
         v.addSeparator()
@@ -314,6 +318,7 @@ class MainWindow(QMainWindow):
         h.addSeparator()
         h.addAction(QAction("What each graph type offers", self, triggered=lambda: self.show_guide("Graph types")))
         h.addAction(QAction("Statistics guide", self, triggered=self.show_guide))
+        h.addAction(QAction("qPCR guide", self, triggered=self.show_qpcr_guide))
         h.addAction(QAction("Methods and citation text…", self, triggered=self.show_methods))
         h.addSeparator()
         h.addAction(QAction("Check for updates…", self, triggered=lambda: self.check_for_updates(manual=True)))
@@ -482,6 +487,10 @@ class MainWindow(QMainWindow):
         self.plates_page = PlatesPage(self)
         self.tabs.addTab(self.plates_page, "Plates")
         self.plates_page.changed.connect(self.mark_dirty)
+        from .qpcr_page import QpcrPage
+        self.qpcr_page = QpcrPage(self)
+        self.tabs.addTab(self.qpcr_page, "qPCR")
+        self.qpcr_page.changed.connect(self.mark_dirty)
         self.figure_page.changed.connect(lambda: QTimer.singleShot(0, self.navigator.refresh))
         self.figure_page.changed.connect(self.mark_dirty)
         self.figure_page.edited.connect(self.mark_dirty)
@@ -495,7 +504,8 @@ class MainWindow(QMainWindow):
         self.view_buttons = {}
         for text, idx, tip in (("Graph", 0, "Edit the graph (Ctrl+1)"), ("Table", 1, "The data of this sheet (Ctrl+2)"),
                                ("Gallery", 3, "All graphs of the project side by side; click one to edit it (Ctrl+3)"),
-                               ("Plates", 4, "Plate reader data: the plate layout and its analysis (Ctrl+4)")):
+                               ("Plates", 4, "Plate reader data: the plate layout and its analysis (Ctrl+4)"),
+                               ("qPCR", 5, "qPCR runs: the plate layout, checks and relative expression (Ctrl+5)")):
             b = QToolButton(text=text, checkable=True, objectName="segment")
             b.setToolTip(tip)
             # toggled, not clicked: an accessibility press (VoiceOver) toggles the button without a click
@@ -544,9 +554,14 @@ class MainWindow(QMainWindow):
         b_plate = QPushButton("Plate reader data…")
         b_plate.setToolTip("Import a plate reader export (CLARIOstar, Tecan, …), label the wells and analyse it")
         b_plate.clicked.connect(self.import_plates)
+        b_qpcr = QPushButton("qPCR data…")
+        b_qpcr.setToolTip("Import the results of a qPCR run (qTOWER / qPCRsoft …), label the wells and get the "
+                          "relative expression")
+        b_qpcr.clicked.connect(self.import_qpcr)
         row.addWidget(b_open)
         row.addWidget(b_empty)
         row.addWidget(b_plate)
+        row.addWidget(b_qpcr)
         row.addWidget(b_ex)
         row.addStretch(1)
         hint = QLabel("or drop an Excel, CSV, TSV or TXT file onto this window", objectName="muted",
@@ -795,9 +810,10 @@ class MainWindow(QMainWindow):
         return book, f"{len(book)} sheet{'s' if len(book) != 1 else ''}" + ("; " + "; ".join(notes) if notes else "")
 
     def open_example(self):
-        """The example workbook, with the example plates on the Plates tab."""
+        """The example workbook, with the example plates on the Plates tab and the example run on the qPCR tab."""
         if self.load_file(str(SAMPLE)):
             self.plates_page.load_examples()
+            self.qpcr_page.load_examples()
             self._dirty = False
             return True
         return False
@@ -957,6 +973,7 @@ class MainWindow(QMainWindow):
         self.figure_page.set_state((state or {}).get("layouts"))
         if not getattr(self, "_keep_plates", False):
             self.plates_page.set_state((state or {}).get("plates"))
+            self.qpcr_page.set_state((state or {}).get("qpcr"))
         self.current_sheet = None
         self.history, self.future = [], []
         self.data_revs = {}
@@ -1230,7 +1247,7 @@ class MainWindow(QMainWindow):
                                      "paste it into Excel, Prism or Numbers.", 6000)
 
     def _view_shortcut(self, index):
-        if self.df is None and index != 4:
+        if self.df is None and index not in (4, 5):
             return
         if index == 3:
             self.show_gallery()
@@ -1423,6 +1440,14 @@ class MainWindow(QMainWindow):
     def import_plates(self):
         self._go_view(4)
         self.plates_page.import_file()
+
+    def show_qpcr_guide(self):
+        from .qpcr_page import show_guide
+        show_guide(self)
+
+    def import_qpcr(self):
+        self._go_view(5)
+        self.qpcr_page.import_file()
 
     def paste_sheet(self):
         """A new sheet from the table on the clipboard (copied in Excel, Prism, Numbers or a text file)."""
@@ -1703,20 +1728,20 @@ class MainWindow(QMainWindow):
         """0 graph, 1 data table, 2 figure, 3 gallery of all graphs."""
         if index != 2:
             self.edit_banner.setVisible(self.edit_banner.isVisible() and index == 0)
-        was_plates = self.tabs.currentIndex() == 4
+        was_plates = self.tabs.currentIndex() in (4, 5)
         self.tabs.setCurrentIndex(index)
-        # the Plates tab needs the width: the Format and Results panels make no sense there
-        if index == 4 and not was_plates:
+        # the Plates and qPCR tabs need the width: the Format and Results panels make no sense there
+        if index in (4, 5) and not was_plates:
             self._docks_before = {d: d.isVisible() for d in (self.format_dock, self.results_dock)}
             for d in self._docks_before:
                 d.hide()
-        elif index != 4 and was_plates:
+        elif index not in (4, 5) and was_plates:
             for d, vis in getattr(self, "_docks_before", {}).items():
                 d.setVisible(vis)
         for i, b in self.view_buttons.items():
             b.setChecked(i == index)
         self.copy_table_btn.setVisible(index == 1)
-        self.view_bar.setVisible(index == 4 or (index != 2 and self.df is not None))
+        self.view_bar.setVisible(index in (4, 5) or (index != 2 and self.df is not None))
         if index == 3:
             self._store_current()
             self.gallery.refresh()
@@ -1724,13 +1749,17 @@ class MainWindow(QMainWindow):
         self.navigator.show_current()
 
     def _update_crumb(self):
-        if self.df is None and self.tabs.currentWidget() is not self.plates_page:
+        if self.df is None and self.tabs.currentWidget() not in (self.plates_page, self.qpcr_page):
             self.crumb.setText("")
             return
         import html
         if self.tabs.currentWidget() is self.plates_page:
             self.crumb.setText("Project  ›  <b>Plates</b>  ·  plate layout and analysis; the data sheet it makes "
                                "is linked")
+            return
+        if self.tabs.currentWidget() is self.qpcr_page:
+            self.crumb.setText("Project  ›  <b>qPCR</b>  ·  runs, their layout and relative expression; the data "
+                               "sheet it makes is linked")
             return
         if self.tabs.currentWidget() is self.gallery:
             n = len(self.graph_order)
@@ -2351,7 +2380,7 @@ class MainWindow(QMainWindow):
         self.all_graphs()
         state = {"current": self.current_sheet, "sheets": self.graphs, "order": self.graph_order,
                  "layouts": self.figure_page.state(), "previews": self.previews,
-                 "plates": self.plates_page.state(),
+                 "plates": self.plates_page.state(), "qpcr": self.qpcr_page.state(),
                  "excluded": {k: sorted([r, c] for r, c in v) for k, v in self.excluded.items()
                               if v and k in self.book},
                  "formulas": {k: dict(v) for k, v in self.formulas.items() if v and k in self.book}}
@@ -2420,10 +2449,11 @@ class MainWindow(QMainWindow):
 
     def maybe_save(self):
         """Before the project is closed: save, don't save, or stay (False)."""
-        if not self.book and self.plates_page.plates and not getattr(self, "_keep_plates", False):
+        if not self.book and (self.plates_page.plates or self.qpcr_page.runs) and not getattr(
+                self, "_keep_plates", False):
             box = QMessageBox(QMessageBox.Warning, "Plates not saved",
-                              "The plates and their layouts are saved with a project, which needs a data sheet: "
-                              "make one in Plates › Analysis › Create data sheet, then save.", parent=self)
+                              "Plates, qPCR runs and their layouts are saved with a project, which needs a data "
+                              "sheet: make one (Create data sheet ›), then save.", parent=self)
             box.addButton("Close anyway", QMessageBox.DestructiveRole)
             stay = box.addButton(QMessageBox.Cancel)
             box.setDefaultButton(stay)
@@ -2997,6 +3027,10 @@ class MainWindow(QMainWindow):
         if self.tabs.currentWidget() is self.plates_page:            # plate reader exports: new plates
             paths = [u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()]
             QTimer.singleShot(0, lambda: self.plates_page.import_files(paths))
+            return
+        if self.tabs.currentWidget() is self.qpcr_page:              # qPCR exports: new runs
+            paths = [u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()]
+            QTimer.singleShot(0, lambda: self.qpcr_page.import_files(paths))
             return
         for url in event.mimeData().urls():
             path = url.toLocalFile()

@@ -52,6 +52,11 @@ def _guess_separator(text, path=""):
     lines = [ln for ln in text.splitlines()[:50] if ln.strip()]
     if not lines:
         return ","
+    # European exports (qPCRsoft, many plate readers): ";" between fields and a decimal comma inside
+    # numbers, which the sniffer takes for the separator
+    if sum(";" in ln for ln in lines) >= 0.6 * len(lines) and not any(
+            re.search(r"(?<!\d),|,(?!\d)", ln) for ln in lines):
+        return ";"
     try:
         sep = csv.Sniffer().sniff("\n".join(lines), delimiters="".join(SEPARATORS)).delimiter
         if sep in SEPARATORS:

@@ -471,7 +471,11 @@ def _text_sheet(path):
 def _old_excel(path):
     """The sheets of an old .xls (BIFF2-5) that pandas does not recognise, read with xlrd directly."""
     import xlrd
-    book = xlrd.open_workbook(path, logfile=io.StringIO(), encoding_override="cp1252")
+    try:
+        book = xlrd.open_workbook(path, logfile=io.StringIO(), encoding_override="cp1252")
+    except xlrd.XLRDError:                 # e.g. qPCRsoft (qTOWER) files: a BOF xlrd does not accept
+        from ..core import oldexcel
+        return oldexcel.read(path)
     out = []
     try:
         for sh in book.sheets():

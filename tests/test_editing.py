@@ -393,11 +393,17 @@ def test_replace_data_and_ddct():
                                                          ["GAPDH"], "Ctrl")
     d.run()
     r = d.res.set_index("Sample")
-    assert abs(r.loc["T1", "ΔΔCt"] + 2.05) < 1e-9 and abs(r.loc["T1", "Relative expression"] - 2 ** 2.05) < 1e-9
+    assert abs(r.loc["T1", "ΔΔCt"] + 2.05) < 1e-9 and abs(r.loc["T1", "Fold change"] - 2 ** 2.05) < 1e-4
     assert abs(r.loc[["C1", "C2"], "ΔΔCt"].mean()) < 1e-12              # the control averages to 0
-    assert "Undetermined" in d.notes.text()
+    assert "Undetermined" in d.notes.text() and "Livak" in d.methods
+    # the same numbers as the qPCR tab, efficiency corrected per gene (Pfaffl)
+    d.eff.cellWidget([d.eff.item(i, 0).text() for i in range(2)].index("GeneX"), 1).setValue(90.0)
+    d.run()
+    assert "ΔΔCt" not in d.res.columns and "Pfaffl" in d.methods
+    want = 1.9 ** (25.1 - 23.0) / 2.0 ** (20.05 - 20.0)
+    assert abs(d.res.set_index("Sample").loc["T1", "Fold change"] - want) < 1e-4
     d.to_sheet()
-    assert w.current_sheet.startswith("ΔΔCt of") and len(w.df) == 4
+    assert w.current_sheet.startswith("ΔΔCt of") and len(w.df) == 4 and w.stats_panel.log.isChecked()
     _close(w)
 
 
